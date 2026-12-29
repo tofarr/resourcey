@@ -22,6 +22,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 from resourcey.core.dto import DTO, secret_field_names, secret_fields_of_model
 from resourcey.core.errors import UnsupportedFilterError
 from resourcey.core.manifest import Manifest
+from resourcey.core.service import ServiceError
 from resourcey.encryption.encryption_config import EncryptionKeyConfig, EncryptionKeysConfig
 from resourcey.encryption.encryption_fields import decrypt_fields, encrypt_fields
 from resourcey.encryption.encryption_service import EncryptionService
@@ -103,7 +104,7 @@ def test_encrypt_and_decrypt_fields_round_trip_and_skip_none():
 
 def test_decrypt_fields_refuses_a_plaintext_value_by_default():
     """An unauthenticated value is data that bypassed encryption, not a secret."""
-    with pytest.raises(ValueError, match="allow_plaintext_secrets"):
+    with pytest.raises(ServiceError):
         decrypt_fields(_enc(), {"a": "legacy"}, {"a"})
 
 
@@ -259,7 +260,7 @@ async def test_sql_a_plaintext_row_is_refused_unless_opted_in(engine):
     resource = _sql_resource(engine)
     legacy_id = await _insert_legacy_sql_row(engine)
     async with await resource.get_service() as service:
-        with pytest.raises(ValueError, match="allow_plaintext_secrets"):
+        with pytest.raises(ServiceError):
             await service.read(legacy_id)
 
 
@@ -432,7 +433,7 @@ async def test_mongo_a_plaintext_document_is_refused_unless_opted_in(mongo):
         {"_id": str(legacy_id), "label": "old", "api_secret": PLAINTEXT}
     )
     async with await mongo.get_service() as service:
-        with pytest.raises(ValueError, match="allow_plaintext_secrets"):
+        with pytest.raises(ServiceError):
             await service.read(legacy_id)
 
 

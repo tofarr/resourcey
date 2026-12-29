@@ -7,12 +7,16 @@ treated) is defined once.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Collection
 from typing import Any
 
 from pydantic import SecretStr
 
+from resourcey.core.service import ServiceError
 from resourcey.encryption.encryption_service import EncryptionService
+
+logger = logging.getLogger(__name__)
 
 
 def unwrap_secret(value: Any) -> Any:
@@ -60,8 +64,12 @@ def decrypt_fields(
         if encryption.is_ciphertext(value):
             result[name] = encryption.decrypt_value(value)
         elif not allow_plaintext:
-            raise ValueError(
-                f"{name!r} is stored as plaintext, not ciphertext; set the resource's "
-                "allow_plaintext_secrets=True to read a pre-encryption backlog"
+            logger.warning(
+                "%r is stored as plaintext, not ciphertext; set the resource's "
+                "allow_plaintext_secrets=True to read a pre-encryption backlog",
+                name,
+            )
+            raise ServiceError(
+                "A stored secret could not be read; the resource is misconfigured"
             )
     return result

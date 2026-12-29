@@ -1063,6 +1063,23 @@ class TestFiltering:
             with pytest.raises(UnsupportedFilterError, match="max_iterated_documents"):
                 await service.count(CustomFilter())
 
+    async def test_the_fallback_scans_only_the_scoped_subset(self) -> None:
+        """A convertible conjunct narrows the scan, so the cap counts scoped docs."""
+
+        class CustomFilter(SearchFilter[Any]):
+            def matches(self, value: Any) -> bool:  # pragma: no cover - never reached
+                return True
+
+        manager, resource = await _resource(WidgetDTO, IteratingResource)
+        resource.max_iterated_documents = 1
+        async with manager, resource, await resource.get_service() as service:
+            await service.create(resource.get_dto_type()(label="alpha"))
+            await service.create(resource.get_dto_type()(label="beta"))
+            node = and_(attr("label", EqFilter(value="alpha")), CustomFilter())
+            page = await service.search(search_filter=node)
+            assert [w.label for w in page.items] == ["alpha"]
+            assert await service.count(node) == 1
+
     async def test_the_fallback_is_read_only(self) -> None:
         """The same node on the same opted-in resource: reads scan, writes raise.
 
