@@ -16,6 +16,7 @@ This module imports no code outside the framework.
 from __future__ import annotations
 
 import inspect
+import logging
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from email.utils import format_datetime, parsedate_to_datetime
@@ -50,6 +51,8 @@ from resourcey.util.naming import humanize, pluralize
 from resourcey.util.search_filter import SEPARATOR, SearchFilter, build_filter
 
 T = TypeVar("T", bound=BaseModel)
+
+logger = logging.getLogger(__name__)
 
 
 def register_routes(
@@ -899,8 +902,22 @@ def _normalize_prefix(prefix: str) -> str:
 # ---------------------------------------------------------------------------
 
 
+# Messages for the failures whose own text is internal. The detail goes to the
+# log, never to the client: a driver exception names tables, columns and
+# constraints, and a 500 may carry hosts or credentials in its message.
+_GENERIC_CONFLICT = "The request conflicts with existing data."
+_GENERIC_INTERNAL = "Internal server error."
+_GENERIC_UNSUPPORTED_FILTER = "This filter is not supported by this resource."
+
+
 def register_error_handlers(app: FastAPI) -> None:
     """Register the consistent error envelope on a FastAPI app.
+
+    Client-actionable errors (``NotFoundError``, ``ForbiddenError``,
+    ``InvalidInputError``, ``ConflictError``) keep their own message. Failures
+    whose text is internal -- a driver ``IntegrityError``, an unhandled
+    ``ServiceError``, an unsupported filter naming queryable fields -- return a
+    stable generic message and log the detail instead.
 
     Pydantic validation failures keep FastAPI's default ``422`` handler.
     """
@@ -919,7 +936,11 @@ def register_error_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(UnsupportedFilterError)
     async def _unsupported_filter(_: Request, exc: UnsupportedFilterError) -> JSONResponse:
-        return _error_response("unsupported_filter", str(exc), status.HTTP_501_NOT_IMPLEMENTED)
+        # The message enumerates the resource's queryable fields: schema detail.
+        logger.info("Rejected an unsupported filter: %s", exc)
+        return _error_response(
+            "unsupported_filter", _GENERIC_UNSUPPORTED_FILTER, status.HTTP_501_NOT_IMPLEMENTED
+        )
 
     @app.exception_handler(ConflictError)
     async def _conflict_error(_: Request, exc: ConflictError) -> JSONResponse:
@@ -927,11 +948,16 @@ def register_error_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(IntegrityError)
     async def _conflict(_: Request, exc: IntegrityError) -> JSONResponse:
-        return _error_response("conflict", str(exc.orig), status.HTTP_409_CONFLICT)
+        # ``exc.orig`` is the driver's own text: constraint, table and column names.
+        logger.warning("Integrity error serving a request: %s", exc.orig)
+        return _error_response("conflict", _GENERIC_CONFLICT, status.HTTP_409_CONFLICT)
 
     @app.exception_handler(ServiceError)
     async def _internal(_: Request, exc: ServiceError) -> JSONResponse:
-        return _error_response("internal_error", str(exc), status.HTTP_500_INTERNAL_SERVER_ERROR)
+        logger.exception("Unhandled service error serving a request")
+        return _error_response(
+            "internal_error", _GENERIC_INTERNAL, status.HTTP_500_INTERNAL_SERVER_ERROR
+        )
 
 
 def _error_response(code: str, message: str, status_code: int) -> JSONResponse:

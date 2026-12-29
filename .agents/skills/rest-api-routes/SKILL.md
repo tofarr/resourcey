@@ -168,7 +168,9 @@ positionally aligned response with `resource` / `kind` echoed back:
 | 501 | `unsupported_filter` |
 
 401 and 422 are FastAPI's own shapes — assert on the status (and the
-`WWW-Authenticate` header for 401), not on `error.code`.
+`WWW-Authenticate` header for 401), not on `error.code`. The `message` for
+`conflict`, `internal_error` and `unsupported_filter` is a fixed string (the
+detail is logged, not returned), so assert on `code`, never on message text.
 
 ## Semantics worth remembering
 
