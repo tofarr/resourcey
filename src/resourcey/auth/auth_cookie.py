@@ -4,17 +4,25 @@
 :class:`~resourcey.auth.auth_principal.Authenticator` whose credential is a
 signed, encrypted cookie carrying a JWE with at least ``sub`` and ``exp``.
 
-Two distinct expiry notions, deliberately:
+Two expiry notions, deliberately:
 
-* the **JWT ``exp``** (inside the encrypted cookie) is *when it is appropriate to
-  go back and check the principal is still valid* — a session-freshness window.
-  Past it the cookie is **stale** (not invalid): the request is still
-  authenticated, and :attr:`AuthResult.refresh_recommended` is set.
-* the **cookie's own ``Max-Age`` / ``Expires``** (browser-enforced) is how long
-  the browser keeps presenting it. Once it lapses the caller is anonymous.
+* the **JWT ``exp``** is the session's hard end, enforced here rather than left
+  to the browser's ``Max-Age``. At or past it the cookie is **invalid** (401),
+  so a captured cookie stops working and a caller must re-authenticate. The
+  browser-side ``Max-Age`` is a convenience, not the control: a client can keep
+  presenting an expired cookie for ever otherwise.
+* ``refresh_after`` is an optional early-refresh margin *before* ``exp``. A
+  cookie inside that window still authenticates and sets
+  :attr:`AuthResult.refresh_recommended`, which gives the client a chance to
+  renew before the session lapses.
 
-A cookie that cannot be decrypted, names no ``sub``, or is structurally bad is
-*invalid*; a cookie with no ``exp`` never goes stale.
+A cookie that cannot be decrypted, names no ``sub``, is structurally bad, or has
+no ``exp`` (no expiry is no bound) is *invalid*; ``allow_no_expiry`` opts into
+unbounded cookies for callers that manage revocation elsewhere.
+
+When ``user_resource`` is set, a cookie is only as good as the principal it
+names: a disabled or deleted user authenticates as *invalid*, so disabling an
+account takes effect immediately instead of when the cookie lapses.
 
 This module is part of ``resourcey.auth``; it imports only lower framework layers.
 """
@@ -29,7 +37,13 @@ from uuid import UUID
 from fastapi import Request
 from pydantic import ConfigDict
 
-from resourcey.auth.auth_principal import Authenticator, AuthResult, Principal, PrincipalKind
+from resourcey.auth.auth_principal import (
+    Authenticator,
+    AuthResult,
+    Principal,
+    PrincipalKind,
+    principal_is_active,
+)
 from resourcey.auth.auth_role import roles_from_credential
 from resourcey.encryption.encryption_service import EncryptionService
 
@@ -38,16 +52,37 @@ EXP_CLAIM = "exp"
 ROLES_CLAIM = "roles"
 
 
+def token_is_expired(claims: dict[str, Any], *, now: datetime | None = None) -> bool:
+    """Whether the JWE's ``exp`` has passed.
+
+    A missing or malformed ``exp`` counts as expired: a credential with no
+    expiry is a credential with no bound.
+    """
+    exp = claims.get(EXP_CLAIM)
+    if exp is None:
+        return True
+    try:
+        expires_at = datetime.fromtimestamp(float(exp), tz=UTC)
+    except (TypeError, ValueError, OSError, OverflowError):
+        return True
+    return (now if now is not None else datetime.now(UTC)) >= expires_at
+
+
 class CookieAuthenticator(Authenticator):
     """Authenticate a request from an encrypted session cookie.
 
     ``encryption_service`` defaults to the process-wide one. ``refresh_after`` is
     an optional extra margin before ``exp``, so a caller can refresh early.
+    ``user_resource`` (optional) re-checks that the named principal still exists
+    and is enabled. ``allow_no_expiry`` accepts a cookie without ``exp``; off by
+    default, because such a cookie never lapses.
     """
 
     cookie_name: str = "session"
     encryption_service: EncryptionService | None = None
     refresh_after: timedelta | None = None
+    user_resource: Any = None
+    allow_no_expiry: bool = False
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
@@ -61,8 +96,9 @@ class CookieAuthenticator(Authenticator):
     async def authenticate(self, request: Request) -> AuthResult:
         """Decrypt the cookie's JWE into an :class:`AuthResult`.
 
-        Absent cookie -> *absent*; undecryptable / no ``sub`` -> *invalid*;
-        otherwise *authenticated*, with ``refresh_recommended`` when stale.
+        Absent cookie -> *absent*; undecryptable / no ``sub`` / expired /
+        disabled principal -> *invalid*; otherwise *authenticated*, with
+        ``refresh_recommended`` when inside the early-refresh window.
         """
         raw = request.cookies.get(self.cookie_name)
         if not raw:
@@ -70,8 +106,12 @@ class CookieAuthenticator(Authenticator):
         claims = self._decrypt(raw)
         if claims is None:
             return AuthResult.invalid()
+        if self._expired(claims):
+            return AuthResult.invalid()
         principal = self._principal_from(claims)
         if principal is None:
+            return AuthResult.invalid()
+        if not await principal_is_active(self.user_resource, principal):
             return AuthResult.invalid()
         return AuthResult(
             principal=principal,
@@ -104,18 +144,25 @@ class CookieAuthenticator(Authenticator):
             claims=_string_claims(claims),
         )
 
-    def _is_stale(self, claims: dict[str, Any]) -> bool:
-        """Whether the cookie is past its freshness window and should be re-issued.
+    def _expired(self, claims: dict[str, Any]) -> bool:
+        """Whether the session has reached its hard ``exp`` boundary."""
+        if claims.get(EXP_CLAIM) is None:
+            return not self.allow_no_expiry
+        return token_is_expired(claims)
 
-        A cookie with no ``exp`` never goes stale; otherwise the threshold is
-        ``exp`` (or ``exp - refresh_after`` when configured).
+    def _is_stale(self, claims: dict[str, Any]) -> bool:
+        """Whether the cookie is inside its early-refresh window.
+
+        The threshold is ``exp - refresh_after`` when configured, otherwise
+        ``exp`` itself. Expired cookies never reach this point; an ``exp``-less
+        cookie (``allow_no_expiry``) has no window and is never stale.
         """
         exp = claims.get(EXP_CLAIM)
         if exp is None:
             return False
         try:
-            expires_at = datetime.fromtimestamp(int(exp), tz=UTC)
-        except (TypeError, ValueError, OSError):
+            expires_at = datetime.fromtimestamp(float(exp), tz=UTC)
+        except (TypeError, ValueError, OSError, OverflowError):
             return False
         threshold = (
             expires_at - self.refresh_after if self.refresh_after is not None else expires_at
