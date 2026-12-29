@@ -43,7 +43,8 @@ Only `EchoJobDetails` is on the app's `enqueueable_kinds`, so it is the only
 kind a client may name in a `POST` body: a stored job body is a class the
 runner instantiates, and `SlowJobDetails` / `BoomJobDetails` exist for the
 scheduled task and the recovery tests. Adding a kind there is a deliberate
-decision to run it on a stranger's request.
+decision to run it on a stranger's request; an app that wants every declared
+kind open passes `enqueueable_kinds=JobDetails.kinds()` instead.
 
 ## Run it
 

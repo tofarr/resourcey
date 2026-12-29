@@ -351,6 +351,11 @@ class DiscriminatedUnionMixin(BaseModel):
         )
 
     @classmethod
+    def kinds(cls) -> frozenset[str]:
+        """The discriminator names :meth:`resolve_kind` accepts for this base."""
+        return frozenset(_get_checked_concrete_subclasses(cls))
+
+    @classmethod
     def get_serializable_type(cls) -> type:
         """Custom method to get the union of all currently loaded
         non-abstract subclasses.

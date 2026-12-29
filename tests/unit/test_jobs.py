@@ -44,6 +44,7 @@ from resourcey.jobs.jobs_details import JobDetails, JobRun, LogJobDetails
 from resourcey.jobs.jobs_model import (
     CLIENT_STATUS_TYPE,
     DEFAULT_ENQUEUEABLE_KINDS,
+    INTERNAL_CREATE_CTX_KEY,
     Job,
     JobsBase,
     JobStatus,
@@ -621,8 +622,74 @@ async def test_a_client_cannot_enqueue_a_kind_the_app_did_not_open(jobs) -> None
         assert listed.json()["items"] == []
 
 
-async def test_an_internal_producer_may_enqueue_any_allowlisted_or_not(jobs) -> None:
-    """The runner enqueues without a principal, so the client allowlist does not bind it."""
+async def test_opening_every_declared_kind_uses_the_registry(jobs) -> None:
+    """An app that wants every kind open passes ``JobDetails.kinds()``."""
+    maker, _inner = jobs
+    inner = jobs_resource(session_factory=maker, enqueueable_kinds=JobDetails.kinds())
+    app = _view_app(inner)
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+        response = await client.post(
+            "/jobs",
+            json={"job_details": {"kind": "LogJobDetails", "message": "x"}},
+            headers=_auth(ALICE_KEY),
+        )
+        assert response.status_code == 201
+
+
+async def test_the_default_wiring_denies_a_client_chosen_kind(jobs) -> None:
+    """A request is a request even with no auth builder: the default is deny."""
+    maker, _inner = jobs
+    inner = jobs_resource(session_factory=maker)
+    app = create_app(Manifest(resources=[jobs_view(inner)]))
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+        response = await client.post(
+            "/jobs", json={"job_details": {"kind": "LogJobDetails", "message": "x"}}
+        )
+        assert response.status_code == 403
+    assert await _find(inner, job_details_kind="LogJobDetails") == []
+
+
+async def test_an_anonymous_client_is_still_subject_to_the_allowlist(jobs) -> None:
+    """No principal is not "internal": an anonymous create is still a request."""
+    maker, _inner = jobs
+    key_inner = config_api_key_resource(_keys())
+    # No policy_resolver, so the builder's default AllowAllResolver permits the
+    # anonymous create; only the kind allowlist stands in its way.
+    builder = AuthorizedDependencyBuilder(
+        authenticator=ApiKeyAuthenticator(key_resource=key_inner),
+        posture=Posture.OPTIONAL,
+    )
+    inner = jobs_resource(session_factory=maker)
+    app = create_app(
+        Manifest(resources=[jobs_view(inner), config_api_key_view(key_inner)]),
+        dependency_builder=builder,
+    )
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+        response = await client.post(
+            "/jobs", json={"job_details": {"kind": "LogJobDetails", "message": "x"}}
+        )
+        assert response.status_code == 403
+    assert await _find(inner, job_details_kind="LogJobDetails") == []
+
+
+async def test_an_explicit_internal_producer_may_enqueue_any_kind(jobs) -> None:
+    """A producer marks its own create internal; the allowlist does not bind it."""
+    maker, _inner = jobs
+    inner = jobs_resource(session_factory=maker)
+    async with await inner.get_service({INTERNAL_CREATE_CTX_KEY: True}) as service:
+        row = await service.create(
+            inner.get_dto_type().model_validate(
+                {"job_details": {"kind": "LogJobDetails", "message": "internal"}}
+            )
+        )
+    assert row is not None
+
+
+async def test_the_runner_marks_its_create_internal(jobs) -> None:
+    """The runner's ``enqueue`` is the producer surface, so the allowlist skips it."""
     maker, _inner = jobs
     runner = JobRunner(jobs_resource(session_factory=maker), config=_config(), enabled=False)
     row = await runner.enqueue(LogJobDetails(message="internal"))

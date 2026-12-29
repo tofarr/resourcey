@@ -59,6 +59,11 @@ RUNNER_FIELD = DtoField(in_create_request=False, in_update_request=False)
 # any kind the app declares, including one written for internal use.
 DEFAULT_ENQUEUEABLE_KINDS: frozenset[str] = frozenset()
 
+# Set on the service ctx by an internal producer (``JobRunner.enqueue``). A
+# request never carries it, so the allowlist binds every request -- including an
+# anonymous one, and an app wired without authentication.
+INTERNAL_CREATE_CTX_KEY = "resourcey_jobs_internal_create"
+
 # A client may enqueue, schedule, or cancel; ``RUNNING`` / ``COMPLETED`` /
 # ``ERROR`` are runner-managed and rejected on the wire.
 CLIENT_STATUS_VALUES: tuple[str, ...] = ("PENDING", "SCHEDULED", "CANCELLED")
@@ -149,11 +154,13 @@ class JobsService(SqlService[Any, Any]):
     atomic with the write — an update of a terminal job is a no-op returning
     ``None`` (the same result as an absent row), never an error.
 
-    A create that arrives with a principal present in the context is a *request*:
-    its body names a class the runner will later instantiate and execute, so the
-    kind must be on ``enqueueable_kinds``. Internal producers (the runner's own
-    ``enqueue``, a scheduled task) run without a principal and may enqueue
-    anything the app declares.
+    A create is a *request* unless its producer marks it internal: the body
+    names a class the runner will later instantiate and execute, so the kind
+    must be on ``enqueueable_kinds``. ``JobRunner.enqueue`` sets
+    ``INTERNAL_CREATE_CTX_KEY`` on the context and may enqueue anything the app
+    declares. The marker is explicit rather than inferred from a missing
+    principal, so an anonymous request -- and an app wired without
+    authentication -- is still subject to the allowlist.
     """
 
     def __init__(
@@ -181,7 +188,7 @@ class JobsService(SqlService[Any, Any]):
 
     def _authorize_kind(self, kind: str | None) -> None:
         """Refuse a client-chosen kind that the app did not open to clients."""
-        if kind is None or self._ctx.get(PRINCIPAL_CTX_KEY) is None:
+        if kind is None or self._ctx.get(INTERNAL_CREATE_CTX_KEY) is True:
             return
         if kind not in self._enqueueable_kinds:
             raise ForbiddenError(self._resource.get_resource_path(), f"create of job kind {kind!r}")
@@ -229,7 +236,7 @@ class JobsResource(SqlResource[Any, Any]):
         **kwargs: Any,
     ) -> None:
         super().__init__(*args, **kwargs)
-        self._enqueueable_kinds = enqueueable_kinds
+        self._enqueueable_kinds = frozenset(enqueueable_kinds)
 
     def make_service(self, ctx: Any, session_factory: Any) -> Any:
         return JobsService(self, ctx, session_factory, enqueueable_kinds=self._enqueueable_kinds)
@@ -249,7 +256,8 @@ def jobs_resource(
     ``enqueueable_kinds`` is the set of job kinds a *client* may name in a
     ``POST`` body. It defaults to empty: the body is deserialized to a class the
     runner executes, so an app opts in the kinds it is willing to run on a
-    stranger's request, and every other declared kind stays internal.
+    stranger's request, and every other declared kind stays internal. An app
+    that deliberately opens every kind passes ``JobDetails.kinds()``.
     """
     return JobsResource(
         Job,
