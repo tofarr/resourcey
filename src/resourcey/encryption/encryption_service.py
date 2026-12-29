@@ -79,7 +79,7 @@ class EncryptionService:
     """Encrypt / decrypt sensitive field values and auth-token claims via JWE."""
 
     def __init__(self, config: EncryptionKeysConfig) -> None:
-        self._encryption_key = config.encryption_key
+        self._encryption_key = config.resolved_encryption_key
         self._decryption_keys: dict[str, EncryptionKeyConfig] = {
             k.id: k for k in config.decryption_keys
         }
