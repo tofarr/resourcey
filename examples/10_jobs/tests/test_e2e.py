@@ -20,8 +20,8 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from httpx import AsyncClient
-from jobs_example.jobs import BoomJobDetails
 
+from jobs_example.jobs import BoomJobDetails
 from resourcey.auth.auth_api_key import API_KEY_HEADER_NAME
 from resourcey.jobs.jobs_model import Job, JobStatus
 from resourcey.util.search_filter import AllFilter, AttrFilter, EqFilter, and_
