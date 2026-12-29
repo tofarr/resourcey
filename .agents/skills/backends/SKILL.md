@@ -226,6 +226,13 @@ would be worse — a filter that fails open is not a filter. There is no
 "unsupported" sentinel a rule can return for the same reason: a rule that
 handles a node must convert it, or raise.
 
+Mongo's leaf rules also reject a **non-scalar** value. The driver reads a
+document where an operand belongs as an operator expression, so a leaf carrying
+`{"$ne": None}` or `{"$regex": ".*"}` would let its producer pick the
+comparison rather than supply a value. A mapping (or a nested list inside `in`)
+raises `UnsupportedFilterError`; enum leaves are encoded to the member's value,
+which is what the document stores.
+
 The fallback is **reads only**, and the asymmetry is the trap. `update` /
 `delete` refuse it even on an opted-in resource, so a node with no rule works
 on `search` and hard-fails on every write:

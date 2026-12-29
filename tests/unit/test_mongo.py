@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta, timezone
+from enum import Enum
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -60,8 +61,11 @@ from resourcey.util.search_filter import (
     BaseObjectFilter,
     ContainsFilter,
     EqFilter,
+    GeFilter,
     GtFilter,
     InFilter,
+    LeFilter,
+    LtFilter,
     NoMatchFilter,
     OrFilter,
     SearchFilter,
@@ -899,6 +903,12 @@ class TestActions:
 # ---------------------------------------------------------------------------
 
 
+class Colour(Enum):
+    """A plain-``Enum`` field value, as a DTO or a caller may hold it."""
+
+    RED = "red"
+
+
 class TestFiltering:
     async def test_eq_contains_and_ordering(self, widgets) -> None:
         await _seed(widgets, label="alpha", size=1)
@@ -1210,6 +1220,35 @@ class TestFilterConverter:
         aware = datetime(2020, 1, 1, 12, 0, tzinfo=timezone(timedelta(hours=2)))
         assert await converter.condition(attr("size", GtFilter(value=aware))) == {
             "size": {"$gt": datetime(2020, 1, 1, 10, 0, tzinfo=UTC)}
+        }
+
+    @pytest.mark.parametrize(
+        "operator",
+        [EqFilter, GtFilter, GeFilter, LtFilter, LeFilter, ContainsFilter],
+    )
+    async def test_a_mapping_leaf_cannot_rewrite_the_predicate(self, operator: Any) -> None:
+        """Mongo reads a document where a value belongs as an operator expression.
+
+        So ``{"$ne": None}`` supplied as a value would compare the field against
+        *anything but null* -- the caller choosing the comparison instead of
+        supplying an operand.
+        """
+        converter = self._converter()
+        with pytest.raises(UnsupportedFilterError, match="only scalar values"):
+            await converter.condition(attr("label", operator(value={"$ne": None})))
+
+    async def test_a_non_scalar_in_item_is_refused(self) -> None:
+        converter = self._converter()
+        with pytest.raises(UnsupportedFilterError, match="only scalar values"):
+            await converter.condition(
+                attr("size", InFilter(values=[1, {"$gt": 0}]))  # type: ignore[list-item]
+            )
+
+    async def test_an_enum_leaf_is_compared_by_its_value(self) -> None:
+        """The document holds the member's value, so the query must encode the same."""
+        converter = self._converter()
+        assert await converter.condition(attr("label", EqFilter(value=Colour.RED))) == {
+            "label": "red"
         }
 
     async def test_apply_returns_the_condition(self) -> None:
