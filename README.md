@@ -327,8 +327,11 @@ configures: `SqlConfig` in `sql/`, `EncryptionKeysConfig` in `encryption/`,
 process-wide prefix, `APP` by default, so connection `n` is
 `APP_SQL_CONNECTIONS_<n>_NAME` / `_URL` / `_PASSWORD` and the key is
 `APP_ENCRYPTION_KEY_ID` / `_VALUE` (plus `APP_DECRYPTION_KEYS_<n>_*` for
-rotation). An absent encryption key degrades to a loud dev default
-(`changeme` plus a warning); a partially specified one is a hard
+rotation). An absent encryption key does **not** fall back to a published
+value: the framework generates a random per-process key and warns, so sessions,
+cursors and encrypted fields do not survive a restart and other workers cannot
+read them. `APP_ALLOW_INSECURE_DEFAULT_KEY=true` opts in to the published
+`changeme` key for local development only. A partially specified key is a hard
 `ResourceyConfigError`.
 
 An app composes the blocks by inheritance and calls the composed config once at
