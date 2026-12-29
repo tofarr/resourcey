@@ -120,5 +120,13 @@ class FileStore(DiscriminatedUnionMixin, ABC):
         """The total number of stored objects."""
 
     @abstractmethod
-    def presign_get(self, key: str, *, expires_in_seconds: int) -> PresignedUrl:
-        """Mint a ``get`` capability URL for one object key (sync)."""
+    def presign_get(
+        self, key: str, *, expires_in_seconds: int, content_disposition: str | None = None
+    ) -> PresignedUrl:
+        """Mint a ``get`` capability URL for one object key (sync).
+
+        ``content_disposition`` asks the medium to override the response's
+        disposition where it can (S3 does, through a signed response-override
+        parameter). A medium that serves the bytes itself ignores it: its own
+        route sets the headers from the stored metadata.
+        """

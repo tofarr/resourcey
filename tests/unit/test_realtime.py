@@ -34,7 +34,7 @@ from resourcey.auth.auth_authorized_dependency import AuthorizedDependencyBuilde
 from resourcey.auth.auth_policy import Owner, ReadOnly
 from resourcey.auth.auth_principal import Principal, PrincipalKind
 from resourcey.auth.auth_role import RolePolicyResolver
-from resourcey.core.errors import InvalidInputError
+from resourcey.core.errors import InvalidInputError, ResourceyConfigError
 from resourcey.core.manifest import Manifest
 from resourcey.http.dependency_builder import OpenDependencyBuilder
 from resourcey.realtime.realtime_asyncapi import (
@@ -799,18 +799,46 @@ class TestServeConnection:
 
 
 class TestAddRealtime:
+    def test_refuses_a_builder_that_cannot_authenticate(
+        self, threads: SqlResource[Any, Any]
+    ) -> None:
+        """The old silent default was an anonymous, unfiltered public feed."""
+        with pytest.raises(ResourceyConfigError, match="allow_anonymous"):
+            add_realtime(FastAPI(), Manifest(resources=[threads]), channel=InMemoryChannel())
+
+    def test_refuses_an_authenticated_builder_without_a_resolver(
+        self, threads: SqlResource[Any, Any]
+    ) -> None:
+        class NoResolver:
+            authenticator = ApiKeyAuthenticator()
+            posture = Posture.REQUIRED
+
+        with pytest.raises(ResourceyConfigError, match="policy_resolver"):
+            add_realtime(
+                FastAPI(),
+                Manifest(resources=[threads]),
+                channel=InMemoryChannel(),
+                dependency_builder=NoResolver(),  # type: ignore[arg-type]
+            )
+
     def test_mounts_a_websocket_route_at_the_default_path(
         self, threads: SqlResource[Any, Any]
     ) -> None:
         app = FastAPI()
-        router = add_realtime(app, Manifest(resources=[threads]), channel=InMemoryChannel())
+        router = add_realtime(
+            app, Manifest(resources=[threads]), channel=InMemoryChannel(), allow_anonymous=True
+        )
         assert router.routes[0].path == DEFAULT_REALTIME_PATH
         assert router.routes[0].name == "realtime"
 
     def test_mounts_at_a_custom_path(self, threads: SqlResource[Any, Any]) -> None:
         app = FastAPI()
         router = add_realtime(
-            app, Manifest(resources=[threads]), channel=InMemoryChannel(), path="/subscriptions"
+            app,
+            Manifest(resources=[threads]),
+            channel=InMemoryChannel(),
+            path="/subscriptions",
+            allow_anonymous=True,
         )
         assert router.routes[0].path == "/subscriptions"
 
@@ -837,7 +865,9 @@ class TestAddRealtime:
         self, threads: SqlResource[Any, Any]
     ) -> None:
         app = FastAPI()
-        router = add_realtime(app, Manifest(resources=[threads]), channel=InMemoryChannel())
+        router = add_realtime(
+            app, Manifest(resources=[threads]), channel=InMemoryChannel(), allow_anonymous=True
+        )
         handler = router.routes[0].endpoint
         ws = _FakeWebSocket()
         task = asyncio.create_task(handler(ws))

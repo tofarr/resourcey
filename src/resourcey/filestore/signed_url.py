@@ -128,7 +128,11 @@ class SignedFileStore(FileStore, ABC):
             self._encryption = get_encryption_service()
         return self._encryption
 
-    def presign_get(self, key: str, *, expires_in_seconds: int) -> PresignedUrl:
+    def presign_get(
+        self, key: str, *, expires_in_seconds: int, content_disposition: str | None = None
+    ) -> PresignedUrl:
+        # The token points back at ``/_files/{key}``, whose handler sets the
+        # disposition from the object's stored metadata; nothing to override here.
         return mint_signed_url(
             self.encryption_service(),
             key,
