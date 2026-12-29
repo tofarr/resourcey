@@ -160,6 +160,20 @@ class DeclaredSortResource(MongoResource[WidgetDTO, UUID]):
         return AttrSortOrder
 
 
+class AlwaysMatchFilter(SearchFilter[Any]):
+    """An unconvertible node that matches every document."""
+
+    def matches(self, value: Any) -> bool:  # pragma: no cover - never reached
+        return True
+
+
+class LabelAlphaFilter(SearchFilter[Any]):
+    """An unconvertible node with an in-memory predicate over ``label``."""
+
+    def matches(self, value: Any) -> bool:
+        return getattr(value, "label", None) == "alpha"
+
+
 def _encryption() -> EncryptionService:
     return EncryptionService(
         EncryptionKeysConfig(
@@ -796,20 +810,16 @@ class TestActions:
         so an unconvertible condition fails closed instead.
         """
 
-        class CustomFilter(SearchFilter[Any]):
-            def matches(self, value: Any) -> bool:
-                return True
-
         manager, resource = await _resource(WidgetDTO, IteratingResource)
         async with manager, resource, await resource.get_service() as service:
             created = await service.create(resource.get_dto_type()(label="alpha"))
             with pytest.raises(UnsupportedFilterError):
                 await service.update(
                     resource.get_dto_type()(id=created.id, label="bye"),
-                    condition=CustomFilter(),
+                    condition=AlwaysMatchFilter(),
                 )
             with pytest.raises(UnsupportedFilterError):
-                await service.delete(created.id, condition=CustomFilter())
+                await service.delete(created.id, condition=AlwaysMatchFilter())
 
     async def test_batch_read_is_positionally_aligned(self, widgets) -> None:
         a = await _seed(widgets, label="a")
@@ -1020,25 +1030,17 @@ class TestFiltering:
         assert [w.size for w in negated.items] == [1]
 
     async def test_unconvertible_filter_raises_by_default(self, widgets) -> None:
-        class CustomFilter(SearchFilter[Any]):
-            def matches(self, value: Any) -> bool:  # pragma: no cover - never reached
-                return True
-
         async with await widgets.get_service() as service:
             with pytest.raises(UnsupportedFilterError):
-                await service.search(search_filter=CustomFilter())
+                await service.search(search_filter=AlwaysMatchFilter())
 
     async def test_allow_filter_iteration_falls_back_to_a_scan(self) -> None:
-        class CustomFilter(SearchFilter[Any]):
-            def matches(self, value: Any) -> bool:
-                return getattr(value, "label", None) == "alpha"
-
         manager, resource = await _resource(WidgetDTO, IteratingResource)
         async with manager, resource, await resource.get_service() as service:
             await service.create(resource.get_dto_type()(label="alpha"))
             await service.create(resource.get_dto_type()(label="beta"))
-            found = await service.search(search_filter=CustomFilter())
-            assert await service.count(CustomFilter()) == 1
+            found = await service.search(search_filter=LabelAlphaFilter())
+            assert await service.count(LabelAlphaFilter()) == 1
         assert [w.label for w in found.items] == ["alpha"]
 
     async def test_the_fallback_is_read_only(self) -> None:
@@ -1048,40 +1050,32 @@ class TestFiltering:
         read it cannot be resolved by materialising ids first.
         """
 
-        class CustomFilter(SearchFilter[Any]):
-            def matches(self, value: Any) -> bool:
-                return getattr(value, "label", None) == "alpha"
-
         manager, resource = await _resource(WidgetDTO, IteratingResource)
         async with manager, resource, await resource.get_service() as service:
             created = await service.create(resource.get_dto_type()(label="alpha"))
-            assert (await service.search(search_filter=CustomFilter())).items
-            assert await service.count(CustomFilter()) == 1
+            assert (await service.search(search_filter=LabelAlphaFilter())).items
+            assert await service.count(LabelAlphaFilter()) == 1
 
             with pytest.raises(UnsupportedFilterError, match="read-only"):
                 await service.update(
                     resource.get_dto_type()(id=created.id, label="changed"),
-                    condition=CustomFilter(),
+                    condition=LabelAlphaFilter(),
                 )
             with pytest.raises(UnsupportedFilterError, match="read-only"):
-                await service.delete(created.id, condition=CustomFilter())
+                await service.delete(created.id, condition=LabelAlphaFilter())
             # The refusals left the document untouched.
             assert (await service.read(created.id)).label == "alpha"
 
     async def test_the_write_error_names_the_rule_seam(self) -> None:
-        class CustomFilter(SearchFilter[Any]):
-            def matches(self, value: Any) -> bool:  # pragma: no cover
-                return True
-
         manager, resource = await _resource(WidgetDTO, IteratingResource)
         async with manager, resource, await resource.get_service() as service:
             created = await service.create(resource.get_dto_type()(label="x"))
             with pytest.raises(UnsupportedFilterError) as caught:
-                await service.delete(created.id, condition=CustomFilter())
+                await service.delete(created.id, condition=AlwaysMatchFilter())
         message = str(caught.value)
         assert "get_filter_rules" in message
         assert "read-only" in message
-        assert "CustomFilter" in message
+        assert "AlwaysMatchFilter" in message
 
 
 class TestFilterConverter:
@@ -1134,13 +1128,9 @@ class TestFilterConverter:
             await converter.condition(AttrFilter(attribute="bogus", filter=EqFilter(value=1)))
 
     async def test_unregistered_node_raises(self) -> None:
-        class CustomFilter(SearchFilter[Any]):
-            def matches(self, value: Any) -> bool:  # pragma: no cover
-                return True
-
         converter = self._converter()
         with pytest.raises(UnsupportedFilterError, match="No Mongo conversion"):
-            await converter.condition(CustomFilter())
+            await converter.condition(AlwaysMatchFilter())
 
     async def test_all_ordering_operators(self) -> None:
         from resourcey.util.search_filter import GeFilter, LeFilter, LtFilter
