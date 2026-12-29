@@ -178,10 +178,15 @@ class S3FileStore(FileStore):
 
     # -- native pre-signed capability -----------------------------------
 
-    def presign_get(self, key: str, *, expires_in_seconds: int) -> PresignedUrl:
-        url = self._presign(
-            _GET_ACTION, {"Bucket": self.bucket, "Key": self._object_key(key)}, expires_in_seconds
-        )
+    def presign_get(
+        self, key: str, *, expires_in_seconds: int, content_disposition: str | None = None
+    ) -> PresignedUrl:
+        params: dict[str, Any] = {"Bucket": self.bucket, "Key": self._object_key(key)}
+        if content_disposition is not None:
+            # A signed response override: S3 stores the upload's own content type,
+            # so without this the browser renders an uploaded HTML file in place.
+            params["ResponseContentDisposition"] = content_disposition
+        url = self._presign(_GET_ACTION, params, expires_in_seconds)
         return PresignedUrl(
             url=url,
             method="GET",

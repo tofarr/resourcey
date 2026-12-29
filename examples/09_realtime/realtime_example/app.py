@@ -30,7 +30,10 @@ one object everywhere: into each resource's ``RedisTrigger``, into
 
 This app runs with the framework's default, no-authentication
 ``OpenDependencyBuilder`` (like example 01) so the demo has zero setup: any
-WebSocket client can subscribe to anything any REST caller could read. The
+WebSocket client can subscribe to anything any REST caller could read.
+``add_realtime`` refuses that posture unless it is asked for by name, so the
+call below passes ``allow_anonymous=True`` -- the demo's exposure is one
+greppable argument rather than an accident of omission. The
 realtime socket's authorization is not a separate mechanism bolted on top —
 it is the **same** ``dependency_builder=`` seam REST already uses (see
 :func:`~resourcey.realtime.realtime_routes.add_realtime`'s
@@ -121,7 +124,7 @@ def build_app(
 
     manifest = Manifest(resources=[threads, messages], managers=managers)
     app = create_app(manifest)
-    add_realtime(app, manifest, channel=resolved_channel)
+    add_realtime(app, manifest, channel=resolved_channel, allow_anonymous=True)
     add_asyncapi(app, manifest)
     return manifest, app, resolved_channel
 
