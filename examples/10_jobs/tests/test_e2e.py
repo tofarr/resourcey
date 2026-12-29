@@ -137,8 +137,8 @@ async def test_enqueue_stamps_the_creator_from_the_principal(
 
 async def test_failing_job_retries_then_errors(client: AsyncClient, wired: tuple) -> None:
     _client, manager, _app, runner = wired
-    # BoomJobDetails is not on the app's enqueueable_kinds: it exists for the
-    # failure path, not for clients, so the producer enqueues it internally.
+    # The producer enqueues the failing kind directly; the retry path is what
+    # this test exercises.
     created = await runner.enqueue(BoomJobDetails(message="boom"), max_attempts=3)
     job_id = created.id
     jobs = await _wait_until(
