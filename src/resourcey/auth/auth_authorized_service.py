@@ -21,8 +21,10 @@ Per-action enforcement:
   ``None``, positionally aligned with the input.
 * **custom actions** — :meth:`AuthorizedService.authorize` checks one specific
   row for a capability the resource declares outside the standard seven, and
-  raises ``404`` for an out-of-scope or absent row. No route is generated for
-  it: a hand-written route calls ``authorize`` and proceeds.
+  raises ``404`` for an out-of-scope or absent row. It returns the row
+  **projected onto the read model**, so a hand-written route cannot serve a
+  field the read surface hides. No route is generated for it: a hand-written
+  route calls ``authorize`` and proceeds.
 
 The wrapper enters its inner service and delegates
 :meth:`serialization_context` to it, so a one-time secret reveal survives
@@ -34,7 +36,7 @@ This module is part of ``resourcey.auth``; it imports only lower framework layer
 from __future__ import annotations
 
 import uuid
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Any, Generic, TypeVar
 
 from resourcey.auth.auth_policy import Policy
@@ -76,6 +78,7 @@ class AuthorizedService(Service[T, K], Generic[T, K]):
         user_id: uuid.UUID | None = None,
         response_private: bool = False,
         custom_actions: frozenset[str] = frozenset(),
+        read_projection: Callable[[T], Any] | None = None,
     ) -> None:
         super().__init__()
         self._inner = inner
@@ -90,6 +93,10 @@ class AuthorizedService(Service[T, K], Generic[T, K]):
         # ``authorize`` refuses every name on a resource that declares none.
         self._custom_actions = frozenset(str(a) for a in custom_actions)
         self._owns_inner = False
+        # The read-model projection, injected because only the resource knows its
+        # REST models. ``authorize`` hands a row to app code, which would
+        # otherwise serialise every stored field.
+        self._read_projection = read_projection
         self.set_response_private(response_private)
 
     # ------------------------------------------------------------------
@@ -216,7 +223,7 @@ class AuthorizedService(Service[T, K], Generic[T, K]):
     # Custom actions
     # ------------------------------------------------------------------
 
-    async def authorize(self, action: str, id: K) -> T:  # noqa: A002
+    async def authorize(self, action: str, id: K) -> Any:  # noqa: A002
         """Return the row if the principal may perform ``action`` on it.
 
         The enforcement seam for a capability that is not one of the standard
@@ -234,13 +241,12 @@ class AuthorizedService(Service[T, K], Generic[T, K]):
         Note that this is a check, not a grant of the standard actions: holding
         ``read`` does not imply any custom action, and vice versa.
 
-        The returned row is **unprojected**: it is the inner resource's DTO, so
-        it still carries every field the resource stores — including fields a
-        :class:`~resourcey.view.resource_view.ResourceView` hides from its read
-        response. Projection is a transport concern that only the generated
-        routes apply. A hand-written route that serialises this row must project
-        it through ``resource.get_rest_models().read_response`` itself, or it
-        will serve hidden fields.
+        The row is returned **projected onto the read model** — the same shape a
+        generated read would serve — so a field the read surface hides (or a
+        secret's plaintext) cannot leak through a hand-written route. The
+        projection is injected by the dependency builder, which is the only place
+        that knows the resource's REST models; a wrapper built without one raises
+        :class:`ResourceyConfigError` rather than returning the raw DTO.
         """
         declared = {str(a) for a in self._custom_actions}
         if str(action) not in declared:
@@ -252,7 +258,13 @@ class AuthorizedService(Service[T, K], Generic[T, K]):
         filt = await self._permission_filter(action)
         if result is None or not filt.matches(result):
             raise NotFoundError(id)
-        return result
+        if self._read_projection is None:
+            raise ResourceyConfigError(
+                f"{self._resource_name} authorize() has no read projection; build the wrapper "
+                "through AuthorizedDependencyBuilder or pass read_projection=, or the row it "
+                "returns would carry fields the read surface hides"
+            )
+        return self._read_projection(result)
 
     async def apply_edits(self, edits: list[Create[T] | Update[T] | Delete[K]]) -> list[T | None]:
         """Apply only in-scope edits; other positions are ``None``.

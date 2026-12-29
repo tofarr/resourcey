@@ -47,6 +47,7 @@ from resourcey.auth.auth_principal import (
 from resourcey.core.resource import Resource
 from resourcey.core.service import Service
 from resourcey.http.dependency_builder import DependencyBuilder, request_ctx
+from resourcey.util.missing import MISSING
 
 
 class Posture(StrEnum):
@@ -129,6 +130,7 @@ class AuthorizedDependencyBuilder(DependencyBuilder):
         # read it — e.g. an Owner-scoped resource stamping the owner on create.
         ctx[PRINCIPAL_CTX_KEY] = principal
         inner = await resource.get_service(ctx)
+        read_model = resource.get_rest_models().read_response
         return AuthorizedService(
             inner,
             policies=policies,
@@ -137,7 +139,19 @@ class AuthorizedDependencyBuilder(DependencyBuilder):
             user_id=user_id,
             response_private=_response_is_caller_scoped(policies),
             custom_actions=resource.get_custom_actions(),
+            read_projection=lambda row: _project_read(inner, read_model, row),
         )
+
+
+def _project_read(service: Any, read_model: Any, row: Any) -> Any:
+    """Project a DTO onto the resource's read model, threading the serialization context.
+
+    Mirrors the transport's projection: every field the read model declares is
+    taken from the row, and the service's context decides a secret-bearing field
+    (a one-time reveal is preserved).
+    """
+    values = {name: value for name, value in vars(row).items() if value is not MISSING}
+    return read_model.model_validate(values, context=service.serialization_context())
 
 
 def _response_is_caller_scoped(policies: list[Any]) -> bool:

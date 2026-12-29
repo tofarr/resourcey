@@ -223,6 +223,14 @@ filter per action:
 It OR-combines the resolved policies (**union model**): a `DenyAll` from one
 role never overrides another's grant. An empty list is deny / fail-closed.
 
+`authorize(action, id)` is the seam for a hand-written **custom action** route
+(stream, reveal, websocket upgrade). It raises `404` for an absent or
+out-of-scope row and returns the row **projected onto the read model** — the
+same shape a generated read serves — so a route cannot serve a field the read
+surface hides. The projection is injected by the dependency builder; a wrapper
+built without one raises `ResourceyConfigError` instead of returning the raw
+DTO.
+
 `ForbiddenError` and the singular `normalize_action` live in `core/service.py`.
 
 ### `AuthorizedDependencyBuilder`

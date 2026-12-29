@@ -51,6 +51,7 @@ from resourcey.auth.auth_policy import (
     ReadOnly,
     bind_member_groups,
 )
+from resourcey.core.dto import DtoField
 from resourcey.core.errors import ResourceyConfigError
 from resourcey.core.manifest import Manifest
 from resourcey.core.service import (
@@ -66,6 +67,7 @@ from resourcey.core.service import (
 from resourcey.http.app import create_app
 from resourcey.list.list_resource import ListResource
 from resourcey.sql.sql_resource import SqlResource
+from resourcey.util.missing import MISSING
 from resourcey.util.search_filter import (
     AllFilter,
     EqFilter,
@@ -85,6 +87,18 @@ class Item(AuthzBase):
 
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
     label: Mapped[str] = mapped_column(String(100))
+
+
+class HidingItem(AuthzBase):
+    """A row whose ``secret`` column is not part of the read response."""
+
+    __tablename__ = "authz_hiding_items"
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    label: Mapped[str] = mapped_column(String(100))
+    secret: Mapped[str] = mapped_column(
+        String(100), info={"dto_field": DtoField(in_read_response=False)}
+    )
 
 
 class LabelPolicy(Policy):
@@ -366,6 +380,27 @@ async def test_search_combines_request_and_denied_permission_as_nomatch(sql_reso
 # ---------------------------------------------------------------------------
 
 
+@pytest_asyncio.fixture
+async def hiding_resource() -> AsyncIterator[
+    tuple[async_sessionmaker[AsyncSession], SqlResource[Any, Any]]
+]:
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    resource = SqlResource(HidingItem, session_factory=maker, path="hiding_items")
+    async with engine.begin() as conn:
+        await conn.run_sync(AuthzBase.metadata.create_all)
+    yield maker, resource
+    await engine.dispose()
+
+
+def _read_projection(resource: SqlResource[Any, Any]) -> Any:
+    """The projection ``AuthorizedDependencyBuilder`` injects: onto the read model."""
+    read_model = resource.get_rest_models().read_response
+    return lambda row: read_model.model_validate(
+        {name: value for name, value in vars(row).items() if value is not MISSING}
+    )
+
+
 def _authorized_custom(
     inner: Any, policy: Policy, resource: SqlResource[Any, Any], *custom: str
 ) -> AuthorizedService[Any, Any]:
@@ -375,6 +410,7 @@ def _authorized_custom(
         id_field=resource.get_id_field(),
         resource_name="items",
         custom_actions=frozenset(custom),
+        read_projection=_read_projection(resource),
     )
 
 
@@ -385,6 +421,35 @@ async def test_authorize_permits_a_declared_custom_action_on_an_in_scope_row(sql
         await resource.get_service({}), AllowAll(), resource, "use"
     ) as service:
         assert (await service.authorize("use", seeded.id)).label == "a"
+
+
+async def test_authorize_returns_the_read_shape_not_the_stored_row(hiding_resource):
+    """A custom-action route must not serve a field the read surface hides."""
+    _maker, resource = hiding_resource
+    async with await resource.get_service({}) as inner:
+        seeded = await inner.create(resource.get_dto_type()(label="a", secret="s3cr3t"))
+    async with _authorized_custom(
+        await resource.get_service({}), AllowAll(), resource, "use"
+    ) as service:
+        row = await service.authorize("use", seeded.id)
+    assert row.label == "a"
+    assert not hasattr(row, "secret")
+
+
+async def test_authorize_refuses_to_hand_back_an_unprojected_row(sql_resource):
+    """A wrapper with no projection would return every stored field."""
+    _maker, resource = sql_resource
+    (seeded,) = await _seed(resource, "a")
+    bare = AuthorizedService(
+        await resource.get_service({}),
+        policies=[AllowAll()],
+        id_field=resource.get_id_field(),
+        resource_name="items",
+        custom_actions=frozenset({"use"}),
+    )
+    async with bare as service:
+        with pytest.raises(ResourceyConfigError, match="no read projection"):
+            await service.authorize("use", seeded.id)
 
 
 async def test_authorize_hides_an_out_of_scope_row_as_not_found(sql_resource):
