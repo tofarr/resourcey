@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, Field, SecretStr
+from pydantic import BaseModel, Field, SecretStr, model_validator
 
 from resourcey.config.config_base import BaseConfig
 
@@ -62,8 +62,12 @@ class SessionCookieConfig(BaseConfig):
 
     Parsed under the process-wide prefix as ``APP_SESSION_COOKIE_*`` (fields are
     prefixed so they do not collide in the shared flat namespace). The JWT
-    ``exp`` is a session-freshness window; the cookie TTL is how long the browser
+    ``exp`` is the session's hard end; the cookie TTL is how long the browser
     keeps the cookie.
+
+    The flag combination is validated at construction, because a bad one fails
+    silently in the browser: it drops the cookie, and the login loop that
+    follows gives no hint why.
     """
 
     session_cookie_name: str = "session"
@@ -73,3 +77,27 @@ class SessionCookieConfig(BaseConfig):
     session_cookie_samesite: Literal["lax", "strict", "none"] = "lax"
     session_cookie_domain: str | None = None
     session_cookie_path: str = "/"
+
+    @model_validator(mode="after")
+    def _validate_flags(self) -> SessionCookieConfig:
+        """Reject flag combinations a browser silently ignores.
+
+        ``SameSite=None`` without ``Secure`` is dropped by every current
+        browser. A ``__Host-`` name additionally forbids ``Domain`` and requires
+        ``Path=/``, and a ``__Secure-`` name requires ``Secure`` -- a prefixed
+        name that does not honour its prefix is either dropped or, worse, is
+        accepted while missing the protection the prefix promises.
+        """
+        if self.session_cookie_samesite == "none" and not self.session_cookie_secure:
+            raise ValueError("SameSite=None requires session_cookie_secure=True")
+        name = self.session_cookie_name
+        if name.startswith("__Host-"):
+            if not self.session_cookie_secure:
+                raise ValueError(f"A __Host- cookie ({name!r}) requires session_cookie_secure=True")
+            if self.session_cookie_domain is not None:
+                raise ValueError(f"A __Host- cookie ({name!r}) forbids session_cookie_domain")
+            if self.session_cookie_path != "/":
+                raise ValueError(f"A __Host- cookie ({name!r}) requires session_cookie_path='/'")
+        elif name.startswith("__Secure-") and not self.session_cookie_secure:
+            raise ValueError(f"A __Secure- cookie ({name!r}) requires session_cookie_secure=True")
+        return self
