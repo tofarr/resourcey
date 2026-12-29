@@ -21,6 +21,8 @@ from __future__ import annotations
 from datetime import timedelta
 from typing import ClassVar
 
+from pydantic import Field
+
 from resourcey.config.config_base import BaseConfig
 from resourcey.config.lazy_field import LazyField
 from resourcey.filestore.file_store import FileStore
@@ -53,7 +55,9 @@ class FileStoreConfig(BaseConfig):
     medium: ClassVar[FileStore] = LazyField(default=LocalFileStore)  # type: ignore[assignment]
     download_url_ttl_seconds: int = DEFAULT_DOWNLOAD_URL_TTL_SECONDS
     max_size: int | None = None
-    inline_content_types: list[str] = DEFAULT_INLINE_CONTENT_TYPES
+    inline_content_types: list[str] = Field(
+        default_factory=lambda: list(DEFAULT_INLINE_CONTENT_TYPES)
+    )
 
     @property
     def download_url_ttl(self) -> timedelta:

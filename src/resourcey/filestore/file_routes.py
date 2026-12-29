@@ -325,7 +325,9 @@ def content_response_headers(
     second-guessing the type, and the CSP removes any scripting surface from a
     response that is meant to be a document.
     """
-    effective = (media_type or "application/octet-stream").strip() or "application/octet-stream"
+    effective = (media_type or "").strip()
+    if not effective or "\r" in effective or "\n" in effective:
+        effective = "application/octet-stream"
     headers = {
         "Content-Disposition": content_disposition(media_type, name, config),
         "X-Content-Type-Options": "nosniff",
