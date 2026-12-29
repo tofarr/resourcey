@@ -39,10 +39,11 @@ runner-managed fields (`claimed_by`, `claimed_at`, `attempts`) hidden and
 `CANCELLED`). A `USER` may enqueue, read, and cancel **its own** jobs (the
 `Owner` policy scopes on `creator_id`); an `ADMIN` sees everything.
 
-The app passes `enqueueable_kinds=JobDetails.kinds()`, so every kind it declares
-may be named in a `POST` body: a stored job body is a class the runner
-instantiates, and this example's kinds are all demo work. A real app would list
-only the kinds it means to run on a stranger's request, e.g.
+The app passes `enqueueable_kinds=JobDetails.kinds()`, so every kind registered
+in the process (the example's three plus the framework's `LogJobDetails`) may be
+named in a `POST` body: a stored job body is a class the runner instantiates,
+and this example's kinds are all demo work. A real app would list only the
+kinds it means to run on a stranger's request, e.g.
 `enqueueable_kinds=frozenset({"EchoJobDetails"})`; `SlowJobDetails` and
 `BoomJobDetails` would then stay runner-only.
 

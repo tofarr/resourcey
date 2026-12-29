@@ -122,9 +122,9 @@ def build_app(
     manager = session_manager or default_session_manager
 
     # The **inner** jobs resource is what the runner writes through; the view is
-    # what the REST surface registers. ``JobDetails.kinds()`` is every kind this
-    # app declares, so a client may name any of them in a POST body -- fine for
-    # demo kinds; a real app lists only the kinds it means to expose.
+    # what the REST surface registers. ``JobDetails.kinds()`` is every kind
+    # registered in the process, so a client may name any of them in a POST
+    # body -- fine for demo kinds; a real app lists only the kinds it exposes.
     inner_jobs = jobs_resource(session_manager=manager, enqueueable_kinds=JobDetails.kinds())
 
     runner = JobRunner(
