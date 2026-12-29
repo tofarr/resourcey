@@ -31,6 +31,10 @@ from resourcey.filestore.local_file_store import LocalFileStore
 # Short, because a signed URL is a bearer token.
 DEFAULT_DOWNLOAD_URL_TTL_SECONDS = 15 * 60
 
+# An upload is buffered before it reaches the medium, so an uncapped request
+# costs memory and disk. 10 MiB fits a photo or a PDF; raise it per deployment.
+DEFAULT_MAX_UPLOAD_SIZE = 10 * 1024 * 1024
+
 # The media types a download may render in the browser. Everything else is
 # served as an attachment: an uploaded ``text/html`` carrying the API's origin
 # is stored XSS, and the upload's content type is chosen by the client.
@@ -49,12 +53,13 @@ class FileStoreConfig(BaseConfig):
     """The file store's config block: the selected medium plus transfer limits.
 
     ``medium`` is resolved lazily from ``MEDIUM_CLASS`` (default
-    :class:`LocalFileStore`); ``max_size`` optionally caps an upload's size.
+    :class:`LocalFileStore`); ``max_size`` caps an upload's size and defaults to
+    ``DEFAULT_MAX_UPLOAD_SIZE`` rather than to unlimited.
     """
 
     medium: ClassVar[FileStore] = LazyField(default=LocalFileStore)  # type: ignore[assignment]
     download_url_ttl_seconds: int = DEFAULT_DOWNLOAD_URL_TTL_SECONDS
-    max_size: int | None = None
+    max_size: int | None = DEFAULT_MAX_UPLOAD_SIZE
     inline_content_types: list[str] = Field(
         default_factory=lambda: list(DEFAULT_INLINE_CONTENT_TYPES)
     )

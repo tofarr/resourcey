@@ -107,6 +107,27 @@ def register_file_routes(
 # ---------------------------------------------------------------------------
 
 
+# Multipart framing (boundaries, part headers) rides on top of the file's bytes;
+# this is the slack allowed before a declared Content-Length is called oversized.
+_DECLARED_OVERHEAD_ALLOWANCE = 8 * 1024
+
+
+def _reject_declared_oversize(request: Request, max_size: int | None) -> None:
+    """Refuse an upload whose declared length already exceeds the cap.
+
+    Checked before the body is read so an oversized request costs neither memory
+    nor the bandwidth to receive it. A chunked upload declares nothing and is
+    still caught by the running total below; this is the cheap first line.
+    """
+    if max_size is None:
+        return
+    declared = request.headers.get("content-length")
+    if declared is None or not declared.isdigit():
+        return
+    if int(declared) > max_size + _DECLARED_OVERHEAD_ALLOWANCE:
+        raise InvalidInputError(f"Upload exceeds the {max_size}-byte cap")
+
+
 def _add_create_route(
     router: APIRouter,
     exposed: Resource[Any, Any],
@@ -137,6 +158,7 @@ def _add_create_route(
         if not name:
             raise InvalidInputError("The uploaded file has no filename")
         content_type = file.content_type or "application/octet-stream"
+        _reject_declared_oversize(request, max_size)
         chunks: list[bytes] = []
         total = 0
         while chunk := await file.read(_UPLOAD_CHUNK_SIZE):
