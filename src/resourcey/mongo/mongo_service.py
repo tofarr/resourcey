@@ -127,7 +127,12 @@ class MongoService(Service[T, K]):
             result = await self._collection.insert_one(document)
         except Exception as exc:
             if _is_duplicate_key_error(exc):
-                raise ConflictError(str(exc)) from exc
+                # The driver's message names the database, collection, index and the
+                # duplicated value -- another row's data, handed to this caller. The
+                # original is kept as ``__cause__`` for the server-side log.
+                raise ConflictError(
+                    f"{type(self._resource).__name__} write conflicted with an existing record"
+                ) from exc
             raise
         document.setdefault("_id", getattr(result, "inserted_id", None))
         return self._from_document(document)
@@ -319,8 +324,15 @@ class MongoService(Service[T, K]):
     async def _iterated_documents(self, search_filter: SearchFilter[Any] | None) -> list[Any]:
         """The opt-in fallback: every document matching ``search_filter`` in memory."""
         dto_type = self._resource.get_dto_type()
+        cap = self._resource.max_iterated_documents
         result = self._collection.find(None)
-        documents: list[dict[str, Any]] = await result.to_list(length=None)
+        documents: list[dict[str, Any]] = await result.to_list(length=cap + 1)
+        if len(documents) > cap:
+            raise UnsupportedFilterError(
+                f"The in-memory filter fallback would scan more than {cap} documents of "
+                f"{type(self._resource).__name__}; add a rule to get_filter_rules() to "
+                "push the filter down, or raise max_iterated_documents."
+            )
         if search_filter is None:
             return documents
         return [
@@ -443,7 +455,12 @@ class MongoService(Service[T, K]):
                 values[name] = document[mongo_field]
         if "_id" in document:
             values[id_field] = document["_id"]
-        return decrypt_fields(self._encryption(), values, self._encrypted_fields)
+        return decrypt_fields(
+            self._encryption(),
+            values,
+            self._encrypted_fields,
+            allow_plaintext=self._resource.allow_plaintext_secrets,
+        )
 
     def _from_document(self, document: dict[str, Any]) -> T:
         """Project a Mongo document into a DTO, running the migration-on-read hook."""

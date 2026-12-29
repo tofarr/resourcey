@@ -33,18 +33,35 @@ def encrypt_fields(
 
 
 def decrypt_fields(
-    encryption: EncryptionService, record: dict[str, Any], names: Collection[str]
+    encryption: EncryptionService,
+    record: dict[str, Any],
+    names: Collection[str],
+    *,
+    allow_plaintext: bool = False,
 ) -> dict[str, Any]:
     """A copy of ``record`` with each ``names`` field decrypted.
 
-    A value that is not ciphertext is a row written before encryption was
-    enabled; it passes through unchanged and is encrypted the next time the row
-    is written. Ciphertext that fails authentication or names an unknown key
-    raises, so a wrong or rotated-away key is never read as plaintext.
+    A value that is not ciphertext is a row whose field was never encrypted. That
+    is refused by default: an unauthenticated value is not a secret this service
+    decrypted, it is data that bypassed the storage boundary -- a row written
+    before encryption was enabled, or a write that went around the service. Reading
+    it back as plaintext would launder it into a field the application trusts as
+    encrypted. ``allow_plaintext=True`` is the explicit, per-resource opt-in for
+    draining such a backlog.
+
+    Ciphertext that fails authentication or names an unknown key raises either
+    way, so a wrong or rotated-away key is never read as plaintext.
     """
     result = dict(record)
     for name in names:
         value = unwrap_secret(result.get(name))
-        if isinstance(value, str) and encryption.is_ciphertext(value):
+        if not isinstance(value, str):
+            continue
+        if encryption.is_ciphertext(value):
             result[name] = encryption.decrypt_value(value)
+        elif not allow_plaintext:
+            raise ValueError(
+                f"{name!r} is stored as plaintext, not ciphertext; set the resource's "
+                "allow_plaintext_secrets=True to read a pre-encryption backlog"
+            )
     return result

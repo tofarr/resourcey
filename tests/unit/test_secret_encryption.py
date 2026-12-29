@@ -101,8 +101,16 @@ def test_encrypt_and_decrypt_fields_round_trip_and_skip_none():
     assert decrypt_fields(enc, stored, {"a", "b"}) == {"a": "one", "b": None, "c": "untouched"}
 
 
-def test_decrypt_fields_passes_legacy_plaintext_through():
-    assert decrypt_fields(_enc(), {"a": "legacy"}, {"a", "absent"}) == {"a": "legacy"}
+def test_decrypt_fields_refuses_a_plaintext_value_by_default():
+    """An unauthenticated value is data that bypassed encryption, not a secret."""
+    with pytest.raises(ValueError, match="allow_plaintext_secrets"):
+        decrypt_fields(_enc(), {"a": "legacy"}, {"a"})
+
+
+def test_decrypt_fields_reads_a_plaintext_backlog_only_when_opted_in():
+    assert decrypt_fields(_enc(), {"a": "legacy"}, {"a", "absent"}, allow_plaintext=True) == {
+        "a": "legacy"
+    }
 
 
 def test_decrypt_fields_refuses_ciphertext_under_an_unknown_key():
@@ -127,6 +135,12 @@ class Cred(_Base):
     label: Mapped[str] = mapped_column(String(100), default="l")
     api_secret: Mapped[SecretStr] = mapped_column(String(2048))
     note: Mapped[SecretStr | None] = mapped_column(String(2048), nullable=True)
+
+
+class LegacyCredResource(SqlResource[Any, Any]):
+    """Opts in to reading rows written before encryption was enabled."""
+
+    allow_plaintext_secrets = True
 
 
 class DigestCredResource(SqlResource[Any, Any]):
@@ -231,14 +245,27 @@ async def test_sql_row_under_a_dropped_key_fails_loudly(engine):
             await service.read(created.id)
 
 
-async def test_sql_legacy_plaintext_row_reads_and_is_encrypted_on_next_secret_write(engine):
-    resource = _sql_resource(engine)
+async def _insert_legacy_sql_row(engine: Any) -> UUID:
     legacy_id = uuid4()
     async with engine.begin() as conn:
         await conn.execute(
             text("INSERT INTO creds (id, label, api_secret) VALUES (:i, 'old', :s)"),
             {"i": legacy_id.hex, "s": PLAINTEXT},
         )
+    return legacy_id
+
+
+async def test_sql_a_plaintext_row_is_refused_unless_opted_in(engine):
+    resource = _sql_resource(engine)
+    legacy_id = await _insert_legacy_sql_row(engine)
+    async with await resource.get_service() as service:
+        with pytest.raises(ValueError, match="allow_plaintext_secrets"):
+            await service.read(legacy_id)
+
+
+async def test_sql_legacy_plaintext_row_reads_and_is_encrypted_on_next_secret_write(engine):
+    resource = _sql_resource(engine, cls=LegacyCredResource)
+    legacy_id = await _insert_legacy_sql_row(engine)
     dto = resource.get_dto_type()
     async with await resource.get_service() as service:
         assert (await service.read(legacy_id)).api_secret.get_secret_value() == PLAINTEXT
@@ -395,15 +422,33 @@ async def test_mongo_row_encrypted_under_an_old_key_still_reads_after_rotation()
             assert (await service.read(created.id)).api_secret.get_secret_value() == PLAINTEXT
 
 
-async def test_mongo_legacy_plaintext_document_reads_and_is_encrypted_on_next_secret_write(mongo):
+class LegacyMongoCredResource(MongoResource[Any, Any]):
+    allow_plaintext_secrets = True
+
+
+async def test_mongo_a_plaintext_document_is_refused_unless_opted_in(mongo):
     legacy_id = uuid4()
     await mongo._collection.insert_one(
         {"_id": str(legacy_id), "label": "old", "api_secret": PLAINTEXT}
     )
     async with await mongo.get_service() as service:
-        assert (await service.read(legacy_id)).api_secret.get_secret_value() == PLAINTEXT
-        await service.update(mongo.get_dto_type()(id=legacy_id, api_secret=SecretStr(PLAINTEXT)))
-    assert _is_jwe((await _raw_doc(mongo, legacy_id))["api_secret"])
+        with pytest.raises(ValueError, match="allow_plaintext_secrets"):
+            await service.read(legacy_id)
+
+
+async def test_mongo_legacy_plaintext_document_reads_and_is_encrypted_on_next_secret_write():
+    manager, resource = _mongo(LegacyMongoCredResource)
+    async with manager, resource:
+        legacy_id = uuid4()
+        await resource._collection.insert_one(
+            {"_id": str(legacy_id), "label": "old", "api_secret": PLAINTEXT}
+        )
+        async with await resource.get_service() as service:
+            assert (await service.read(legacy_id)).api_secret.get_secret_value() == PLAINTEXT
+            await service.update(
+                resource.get_dto_type()(id=legacy_id, api_secret=SecretStr(PLAINTEXT))
+            )
+        assert _is_jwe((await _raw_doc(resource, legacy_id))["api_secret"])
 
 
 async def test_mongo_migrated_secret_field_is_decrypted_under_its_new_name():

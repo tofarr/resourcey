@@ -261,7 +261,14 @@ class SqlService(Service[T, K]):
         is otherwise a DoS.
         """
         session = self._active_session()
-        rows = (await session.execute(select(self._resource.table))).mappings().all()
+        cap = self._resource.max_iterated_documents
+        rows = (await session.execute(select(self._resource.table).limit(cap + 1))).mappings().all()
+        if len(rows) > cap:
+            raise UnsupportedFilterError(
+                f"The in-memory filter fallback would scan more than {cap} rows of "
+                f"{type(self._resource).__name__}; add a rule to get_filter_rules() to "
+                "push the filter down, or raise max_iterated_documents."
+            )
         surviving = [
             row[self._resource.id_column.name]
             for row in rows
@@ -427,7 +434,10 @@ class SqlService(Service[T, K]):
     def _to_dto(self, row: Any) -> T:
         """Build a DTO instance from a result row mapping (column names -> fields)."""
         values = decrypt_fields(
-            self._encryption(), _row_values(self._resource, row), self._encrypted_fields
+            self._encryption(),
+            _row_values(self._resource, row),
+            self._encrypted_fields,
+            allow_plaintext=self._resource.allow_plaintext_secrets,
         )
         return self._resource.get_dto_type().model_validate(values)
 

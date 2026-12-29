@@ -192,7 +192,12 @@ DTO layer: `SqlService` / `MongoService` call `encrypt_fields` on write and
 `decrypt_fields` on read (`encryption/encryption_fields.py`), for the fields named
 by `resource.get_encrypted_fields()` (default: every `SecretStr`, via
 `secret_field_names`). The in-memory DTO keeps plaintext in a `SecretStr`;
-ciphertext exists only in storage. Consequences to keep in mind:
+ciphertext exists only in storage. A stored value that is not ciphertext is
+**refused** on read (`ValueError`) rather than passed through as plaintext: an
+unauthenticated value is data that bypassed the storage boundary, and reading it
+back would launder it into a field the app trusts as encrypted. A pre-encryption
+backlog is read by opting in with `allow_plaintext_secrets = True` on the
+resource. Consequences to keep in mind:
 
 * Encryption uses a random nonce, so a secret field is **never queryable or
   sortable** (`get_queryable_fields` drops it; a filter or sort on it is a 400).

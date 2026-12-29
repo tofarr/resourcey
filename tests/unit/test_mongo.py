@@ -650,8 +650,13 @@ class TestActions:
         manager, resource = await _resource(KeyedDTO)
         async with manager, resource, await resource.get_service() as service:
             await service.create(resource.get_dto_type()(sku="A1", label="one"))
-            with pytest.raises(ConflictError, match="Duplicate Key"):
+            with pytest.raises(ConflictError, match="conflicted with an existing record") as info:
                 await service.create(resource.get_dto_type()(sku="A1", label="two"))
+        # The driver's text names the collection, the index and the duplicated
+        # value, so it stays in ``__cause__`` (for the server log) and not in the
+        # message a client reads.
+        assert isinstance(info.value.__cause__, Exception)
+        assert "Duplicate Key" not in str(info.value)
 
     async def test_a_non_duplicate_insert_error_is_not_mislabelled(self) -> None:
         """Only a duplicate key becomes ``ConflictError``; anything else propagates."""
@@ -1040,6 +1045,23 @@ class TestFiltering:
             found = await service.search(search_filter=CustomFilter())
             assert await service.count(CustomFilter()) == 1
         assert [w.label for w in found.items] == ["alpha"]
+
+    async def test_the_fallback_refuses_an_oversized_scan(self) -> None:
+        """The scan is bounded: exceeding the cap raises instead of paging a partial set."""
+
+        class CustomFilter(SearchFilter[Any]):
+            def matches(self, value: Any) -> bool:  # pragma: no cover - never reached
+                return True
+
+        manager, resource = await _resource(WidgetDTO, IteratingResource)
+        resource.max_iterated_documents = 1
+        async with manager, resource, await resource.get_service() as service:
+            await service.create(resource.get_dto_type()(label="alpha"))
+            await service.create(resource.get_dto_type()(label="beta"))
+            with pytest.raises(UnsupportedFilterError, match="max_iterated_documents"):
+                await service.search(search_filter=CustomFilter())
+            with pytest.raises(UnsupportedFilterError, match="max_iterated_documents"):
+                await service.count(CustomFilter())
 
     async def test_the_fallback_is_read_only(self) -> None:
         """The same node on the same opted-in resource: reads scan, writes raise.
