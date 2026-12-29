@@ -322,7 +322,9 @@ def _claims_valid(claims: dict[str, Any], client: Any) -> bool:
         # Fail closed even for a row inserted straight into the database: an
         # omitted ``aud`` check accepts a token minted for any other app of the
         # same issuer. The config model rejects this case at startup.
-        logger.warning("OAuth client %r has no audience; refusing its tokens", client.id)
+        logger.warning(
+            "OAuth client %r has no audience; refusing its tokens", getattr(client, "id", None)
+        )
         return False
     kwargs["aud"] = {"essential": True, "value": audience}
     try:
