@@ -59,6 +59,15 @@ class OneImpl(OneBase):
     v: int = 0
 
 
+# Abstract base plus a stable sibling, for local-class isolation tests
+class StableBase(DiscriminatedUnionMixin, ABC):
+    pass
+
+
+class StableImpl(StableBase):
+    x: int = 0
+
+
 class TestIsAbstract:
     def test_abc_subclass_is_abstract(self):
         assert _is_abstract(Animal)
@@ -233,6 +242,23 @@ class TestLocalClassRejection:
         clear_subclass_cache()
         with pytest.raises((ValueError, TypeError)):
             TypeAdapter(local_base).validate_python({"x": 1})
+
+    def test_local_class_does_not_poison_a_stable_sibling(self):
+        # A local subclass is behaviour-only: it must not join the kind registry
+        # or break resolution of the module-level kinds defined beside it.
+        def make_local():
+            class LocalImpl(StableBase):
+                y: int = 0
+
+            return LocalImpl
+
+        local = make_local()  # kept alive so it stays in __subclasses__
+        restored = StableBase.model_validate({"kind": "StableImpl", "x": 1})
+        assert isinstance(restored, StableImpl)
+        # It is not addressable on the wire by name.
+        with pytest.raises(ValueError, match="Unknown kind 'LocalImpl'"):
+            StableBase.model_validate({"kind": "LocalImpl", "y": 1})
+        assert local.__name__ == "LocalImpl"
 
 
 class TestDuplicateClassRejection:
