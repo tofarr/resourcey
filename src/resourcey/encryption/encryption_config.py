@@ -39,10 +39,11 @@ INSECURE_DEFAULT_KEY = "changeme"
 _FALLBACK_KEY_BYTES = 32
 
 
-def _warn_default_key(consequence: str) -> None:
-    """Log the shared warning, naming the variable that removes it."""
+def _warn_default_key(headline: str, consequence: str) -> None:
+    """Log a warning naming the situation, the variable that fixes it, and why it matters."""
     logger.warning(
-        "⚠️ Using Default Encryption Key. Set %s_ENCRYPTION_KEY_VALUE in a non dev environment. %s",
+        "⚠️ %s. Set %s_ENCRYPTION_KEY_VALUE in a non dev environment. %s",
+        headline,
         BaseConfig.get_prefix(),
         consequence,
     )
@@ -51,8 +52,9 @@ def _warn_default_key(consequence: str) -> None:
 def _insecure_default_key() -> EncryptionKeyConfig:
     """The published dev key, returned only after an explicit opt-in."""
     _warn_default_key(
+        "Using the insecure default encryption key",
         "The insecure 'changeme' key is in use: anyone can forge session cookies, "
-        "cursors and download URLs, and decrypt stored secrets."
+        "cursors and download URLs, and decrypt stored secrets.",
     )
     return EncryptionKeyConfig(value=SecretStr(INSECURE_DEFAULT_KEY))
 
@@ -60,9 +62,9 @@ def _insecure_default_key() -> EncryptionKeyConfig:
 def _random_default_key() -> EncryptionKeyConfig:
     """A random per-process key: unguessable, but not stable across restarts."""
     _warn_default_key(
-        "No key is configured, so a random key was generated for this process. "
+        "No encryption key configured; using a random per-process key",
         "Sessions, cursors, signed URLs and encrypted fields become unreadable "
-        "when the process restarts, and other workers cannot read them."
+        "when the process restarts, and other workers cannot read them.",
     )
     return EncryptionKeyConfig(value=SecretStr(secrets.token_urlsafe(_FALLBACK_KEY_BYTES)))
 

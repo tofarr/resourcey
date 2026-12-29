@@ -95,7 +95,8 @@ def test_absent_key_generates_a_random_key_and_warns(monkeypatch, caplog):
     value = config.resolved_encryption_key.value.get_secret_value()
     assert value != "changeme"
     assert len(value) >= 32
-    assert "Using Default Encryption Key" in caplog.text
+    assert "No encryption key configured" in caplog.text
+    assert "random per-process key" in caplog.text
     assert "APP_ENCRYPTION_KEY_VALUE" in caplog.text
     # The random fallback is registered for decryption like any other key.
     assert [k.id for k in config.decryption_keys] == [config.resolved_encryption_key.id]
@@ -123,6 +124,7 @@ def test_insecure_default_key_is_opt_in(monkeypatch, caplog):
     with caplog.at_level(logging.WARNING, logger="resourcey.encryption.encryption_config"):
         config = EncryptionKeysConfig.get_instance()
     assert config.resolved_encryption_key.value.get_secret_value() == "changeme"
+    assert "insecure default encryption key" in caplog.text
     assert "anyone can forge" in caplog.text
 
 
@@ -133,7 +135,8 @@ def test_present_key_suppresses_the_warning(monkeypatch, caplog):
         config = EncryptionKeysConfig.get_instance()
     assert config.resolved_encryption_key.id == "prod"
     assert config.resolved_encryption_key.value.get_secret_value() == "s3cret"
-    assert "Using Default Encryption Key" not in caplog.text
+    assert "No encryption key configured" not in caplog.text
+    assert "insecure default encryption key" not in caplog.text
 
 
 def test_parses_decryption_keys_from_env(monkeypatch):
