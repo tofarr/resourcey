@@ -21,8 +21,9 @@ from uuid import UUID
 
 from httpx import AsyncClient
 
+from jobs_example.jobs import BoomJobDetails
 from resourcey.auth.auth_api_key import API_KEY_HEADER_NAME
-from resourcey.jobs.jobs_model import Job, JobStatus
+from resourcey.jobs.jobs_model import INTERNAL_CREATE_CTX_KEY, Job, JobStatus
 from resourcey.util.search_filter import AllFilter, AttrFilter, EqFilter, and_
 
 ADMIN_KEY = "admin-key"
@@ -135,9 +136,11 @@ async def test_enqueue_stamps_the_creator_from_the_principal(
 
 
 async def test_failing_job_retries_then_errors(client: AsyncClient, wired: tuple) -> None:
-    _client, manager, _app, _runner = wired
-    created = await _enqueue(client, USER_KEY, "BoomJobDetails", max_attempts=3)
-    job_id = UUID(created["id"])
+    _client, manager, _app, runner = wired
+    # The producer enqueues the failing kind directly; the retry path is what
+    # this test exercises.
+    created = await runner.enqueue(BoomJobDetails(message="boom"), max_attempts=3)
+    job_id = created.id
     jobs = await _wait_until(
         manager,
         lambda js: any(j.id == job_id and j.status == JobStatus.ERROR for j in js),
@@ -177,7 +180,7 @@ async def test_future_scheduled_job_is_not_run_yet(client: AsyncClient, wired: t
     from resourcey.jobs.jobs_model import jobs_resource
 
     resource = jobs_resource(session_factory=maker)
-    async with await resource.get_service() as service:
+    async with await resource.get_service({INTERNAL_CREATE_CTX_KEY: True}) as service:
         dto = resource.get_dto_type()
         created = await service.create(
             dto.model_validate(
@@ -245,7 +248,7 @@ async def test_admin_sees_all_jobs_but_a_user_sees_only_its_own(
     from resourcey.jobs.jobs_model import jobs_resource
 
     resource = jobs_resource(session_factory=maker)
-    async with await resource.get_service() as service:
+    async with await resource.get_service({INTERNAL_CREATE_CTX_KEY: True}) as service:
         dto = resource.get_dto_type()
         await service.create(
             dto.model_validate({"job_details": {"kind": "EchoJobDetails", "message": "anon"}})
@@ -270,7 +273,7 @@ async def test_user_cannot_cancel_another_principals_job(client: AsyncClient, wi
     from resourcey.jobs.jobs_model import jobs_resource
 
     resource = jobs_resource(session_factory=maker)
-    async with await resource.get_service() as service:
+    async with await resource.get_service({INTERNAL_CREATE_CTX_KEY: True}) as service:
         dto = resource.get_dto_type()
         theirs = await service.create(
             dto.model_validate({"job_details": {"kind": "EchoJobDetails", "message": "theirs"}})

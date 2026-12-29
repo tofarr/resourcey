@@ -131,15 +131,27 @@ them.
 
 Two resources:
 
-* `jobs_resource(...)` — the **inner** resource the runner writes through.
+* `jobs_resource(..., enqueueable_kinds=...)` — the **inner** resource the
+  runner writes through. `enqueueable_kinds` (default: **empty**) is the set of
+  job kinds a *client* may name in a `POST` body. A stored job body is a class
+  the runner instantiates, so a client choosing the kind freely reaches every
+  kind the app declares; an app opts in the kinds it will run on a request, or
+  opens every kind with `JobDetails.kinds()` (the registry `resolve_kind` uses,
+  snapshotted when the resource is built). A producer marks its own create
+  internal by setting `INTERNAL_CREATE_CTX_KEY` on the service context —
+  `JobRunner.enqueue` does this. The marker is explicit, so an anonymous
+  request (and an app wired without authentication) is still bound by the
+  allowlist; a missing principal is not "internal".
 * `jobs_view(inner)` — the public `ResourceView` that hides the runner-managed
   fields and narrows `status`'s *request* type to `CLIENT_STATUS_TYPE`
   (`PENDING` / `SCHEDULED` / `CANCELLED`) while the read model keeps the full
   `JobStatus`, so a job the runner took to `RUNNING` / `COMPLETED` / `ERROR`
   still reads back.
 
-`JobsService` enforces two rules: `create` derives `job_details_kind` from the
-body's `kind` and stamps `creator_id` from the authenticated principal
+`JobsService` enforces three rules: `create` refuses a client-chosen kind that
+is not on `enqueueable_kinds` (`ForbiddenError`, 403) unless the create is marked
+internal, derives `job_details_kind` from the body's `kind`, and stamps
+`creator_id` from the authenticated principal
 (`PRINCIPAL_CTX_KEY` — the `Owner` policy leaves `create` unscoped, so a new row
 has no owner until here); `update` folds a **not-terminal** condition into every
 client write, so a terminal job never transitions — an update of one is a no-op

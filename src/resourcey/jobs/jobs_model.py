@@ -28,6 +28,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 from resourcey.auth.auth_principal import PRINCIPAL_CTX_KEY
 from resourcey.core.dto import DtoField
 from resourcey.core.resource import Resource
+from resourcey.core.service import ForbiddenError
 from resourcey.jobs.jobs_details import JobDetails
 from resourcey.sql.model_type import ModelType
 from resourcey.sql.session_manager import SqlSessionManager
@@ -52,6 +53,16 @@ def utc_now() -> datetime:
 
 # Neither client-suppliable on create nor writable on update.
 RUNNER_FIELD = DtoField(in_create_request=False, in_update_request=False)
+
+# No job kind is client-enqueueable until an app names it. A stored job body is
+# a class the runner instantiates, so a client choosing the kind freely can reach
+# any kind the app declares, including one written for internal use.
+DEFAULT_ENQUEUEABLE_KINDS: frozenset[str] = frozenset()
+
+# Set on the service ctx by an internal producer (``JobRunner.enqueue``). A
+# request never carries it, so the allowlist binds every request -- including an
+# anonymous one, and an app wired without authentication.
+INTERNAL_CREATE_CTX_KEY = "resourcey_jobs_internal_create"
 
 # A client may enqueue, schedule, or cancel; ``RUNNING`` / ``COMPLETED`` /
 # ``ERROR`` are runner-managed and rejected on the wire.
@@ -137,27 +148,63 @@ class Job(JobsBase):
 
 
 class JobsService(SqlService[Any, Any]):
-    """A ``jobs`` service that enforces the **terminal-status** rule on writes.
+    """A ``jobs`` service that enforces the **terminal-status** and **kind** rules.
 
     A "not terminal" condition is folded into every client update, so it is
     atomic with the write — an update of a terminal job is a no-op returning
     ``None`` (the same result as an absent row), never an error.
+
+    A create is a *request* unless its producer marks it internal: the body
+    names a class the runner will later instantiate and execute, so the kind
+    must be on ``enqueueable_kinds``. ``JobRunner.enqueue`` sets
+    ``INTERNAL_CREATE_CTX_KEY`` on the context and may enqueue anything the app
+    declares. The marker is explicit rather than inferred from a missing
+    principal, so an anonymous request -- and an app wired without
+    authentication -- is still subject to the allowlist.
     """
 
+    def __init__(
+        self,
+        resource: Any,
+        ctx: Any,
+        session_factory: Any,
+        *,
+        enqueueable_kinds: frozenset[str] = DEFAULT_ENQUEUEABLE_KINDS,
+    ) -> None:
+        super().__init__(resource, ctx, session_factory)
+        self._enqueueable_kinds = enqueueable_kinds
+
+    @staticmethod
+    def _details_kind(payload: Any) -> str | None:
+        """The kind a create payload names, from a model instance or a raw mapping."""
+        details = getattr(payload, "job_details", None)
+        if isinstance(details, JobDetails):
+            return type(details).__name__
+        if isinstance(details, dict):
+            kind = details.get("kind")
+            if isinstance(kind, str):
+                return kind
+        return None
+
+    def _authorize_kind(self, kind: str | None) -> None:
+        """Refuse a client-chosen kind that the app did not open to clients."""
+        if kind is None or self._ctx.get(INTERNAL_CREATE_CTX_KEY) is True:
+            return
+        if kind not in self._enqueueable_kinds:
+            raise ForbiddenError(self._resource.get_resource_path(), f"create of job kind {kind!r}")
+
     async def create(self, payload: Any) -> Any:
-        """Derive ``job_details_kind`` and stamp ``creator_id`` on create.
+        """Authorize the kind, derive ``job_details_kind``, stamp ``creator_id``.
 
         ``job_details_kind`` is derived from the body's own ``kind``.
         ``creator_id`` is stamped from the authenticated principal; the runner's
         ``enqueue`` passes it explicitly, since it serves no request.
         """
         updates: dict[str, Any] = {}
-        details = getattr(payload, "job_details", None)
-        if isinstance(details, JobDetails):
-            updates["job_details_kind"] = type(details).__name__
-        elif isinstance(details, dict) and isinstance(details.get("kind"), str):
-            # Defensive: a raw mapping rather than a validated model instance.
-            updates["job_details_kind"] = details["kind"]
+        kind = self._details_kind(payload)
+        self._authorize_kind(kind)
+        if kind is not None:
+            updates["job_details_kind"] = kind
         principal = self._ctx.get(PRINCIPAL_CTX_KEY)
         creator = getattr(payload, "creator_id", MISSING)
         if principal is not None and creator in (MISSING, None):
@@ -180,10 +227,19 @@ class JobsService(SqlService[Any, Any]):
 
 
 class JobsResource(SqlResource[Any, Any]):
-    """The ``jobs`` resource, whose service enforces the terminal-status rule."""
+    """The ``jobs`` resource, whose service enforces the terminal-status and kind rules."""
+
+    def __init__(
+        self,
+        *args: Any,
+        enqueueable_kinds: frozenset[str] = DEFAULT_ENQUEUEABLE_KINDS,
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(*args, **kwargs)
+        self._enqueueable_kinds = frozenset(enqueueable_kinds)
 
     def make_service(self, ctx: Any, session_factory: Any) -> Any:
-        return JobsService(self, ctx, session_factory)
+        return JobsService(self, ctx, session_factory, enqueueable_kinds=self._enqueueable_kinds)
 
 
 def jobs_resource(
@@ -191,16 +247,24 @@ def jobs_resource(
     session_manager: SqlSessionManager | None = None,
     session_factory: Any = None,
     path: str = "jobs",
+    enqueueable_kinds: frozenset[str] = DEFAULT_ENQUEUEABLE_KINDS,
 ) -> Resource[Any, Any]:
     """The **inner** ``jobs`` resource: the full row, for the runner / RBAC.
 
     Register :func:`jobs_view` over it, not this, for the public surface.
+
+    ``enqueueable_kinds`` is the set of job kinds a *client* may name in a
+    ``POST`` body. It defaults to empty: the body is deserialized to a class the
+    runner executes, so an app opts in the kinds it is willing to run on a
+    stranger's request, and every other declared kind stays internal. An app
+    that deliberately opens every kind passes ``JobDetails.kinds()``.
     """
     return JobsResource(
         Job,
         session_manager=session_manager,
         session_factory=session_factory,
         path=path,
+        enqueueable_kinds=enqueueable_kinds,
     )
 
 

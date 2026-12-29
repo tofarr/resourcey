@@ -35,7 +35,7 @@ from uuid import UUID, uuid4
 from resourcey.core.manifest import Manifest
 from resourcey.jobs.jobs_config import JobsConfig
 from resourcey.jobs.jobs_details import JobDetails, JobRun
-from resourcey.jobs.jobs_model import JobStatus
+from resourcey.jobs.jobs_model import INTERNAL_CREATE_CTX_KEY, JobStatus
 from resourcey.util.search_filter import (
     AttrFilter,
     EqFilter,
@@ -392,7 +392,8 @@ class JobRunner:
         """Create a ``jobs`` row for ``details`` and return it.
 
         The producer surface (the REST ``POST /jobs`` is the same create through
-        the view). ``run_at`` schedules a one-shot.
+        the view). ``run_at`` schedules a one-shot. The create is marked internal,
+        so the client kind allowlist does not bind the runner.
         """
         payload = self._payload(
             None,
@@ -404,7 +405,7 @@ class JobRunner:
             max_seconds_for_run=max_seconds_for_run,
             creator_id=creator_id,
         )
-        async with await self._resource.get_service() as service:
+        async with await self._resource.get_service({INTERNAL_CREATE_CTX_KEY: True}) as service:
             return await service.create(payload)
 
     # ------------------------------------------------------------------

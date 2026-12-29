@@ -182,6 +182,20 @@ class TestDiscriminatedUnionSerialization:
     def test_resolve_kind_valid(self):
         assert Animal.resolve_kind("Cat") is Cat
 
+    def test_kinds_are_the_resolvable_names(self):
+        assert Animal.kinds() == frozenset({"Cat", "Dog"})
+        for kind in Animal.kinds():
+            assert Animal.resolve_kind(kind).__name__ == kind
+
+    def test_kinds_excludes_local_classes(self):
+        class LocalAnimal(Animal):
+            pass
+
+        assert "LocalAnimal" not in Animal.kinds()
+
+    def test_kinds_empty_when_nothing_is_declared(self):
+        assert EmptyBase.kinds() == frozenset()
+
     def test_no_kinds_defined_raises(self):
         clear_subclass_cache()
         with pytest.raises(ValueError):
