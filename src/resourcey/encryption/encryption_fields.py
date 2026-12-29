@@ -69,7 +69,5 @@ def decrypt_fields(
                 "allow_plaintext_secrets=True to read a pre-encryption backlog",
                 name,
             )
-            raise ServiceError(
-                "A stored secret could not be read; the resource is misconfigured"
-            )
+            raise ServiceError("A stored secret could not be read; the resource is misconfigured")
     return result
