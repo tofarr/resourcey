@@ -31,7 +31,9 @@ from config_helpers import (
     RequiredConfig,
 )
 from config_lazy_helpers import Animal, Cat, Dog, NotAnAnimal
+from pydantic import ValidationError
 
+from resourcey.auth.auth_config import SessionCookieConfig
 from resourcey.config import config_base
 from resourcey.config.config_base import (
     BaseConfig,
@@ -403,6 +405,50 @@ class TestLazyFieldList:
 # ---------------------------------------------------------------------------
 # _unwrap_classvar
 # ---------------------------------------------------------------------------
+
+
+class TestSessionCookieFlags:
+    """A bad flag combination is a config error, not a broken login loop.
+
+    Browsers drop a ``SameSite=None`` cookie without ``Secure``, and a
+    ``__Host-`` cookie that sets ``Domain`` or a non-root ``Path`` -- silently,
+    which shows up as "logging in does nothing".
+    """
+
+    def test_defaults_are_secure(self):
+        config = SessionCookieConfig()
+        assert config.session_cookie_secure is True
+        assert config.session_cookie_path == "/"
+
+    def test_a_host_prefixed_cookie_is_accepted_with_root_path(self):
+        config = SessionCookieConfig(session_cookie_name="__Host-session")
+        assert config.session_cookie_name == "__Host-session"
+
+    @pytest.mark.parametrize(
+        ("kwargs", "message"),
+        [
+            (
+                {"session_cookie_samesite": "none", "session_cookie_secure": False},
+                "SameSite=None requires",
+            ),
+            (
+                {"session_cookie_name": "__Host-s", "session_cookie_domain": ".example.com"},
+                "__Host-",
+            ),
+            ({"session_cookie_name": "__Host-s", "session_cookie_path": "/app"}, "__Host-"),
+            ({"session_cookie_name": "__Host-s", "session_cookie_secure": False}, "__Host-"),
+            ({"session_cookie_name": "__Secure-s", "session_cookie_secure": False}, "__Secure-"),
+        ],
+    )
+    def test_a_dropped_flag_combination_is_rejected(self, kwargs, message):
+        with pytest.raises(ValidationError, match=message):
+            SessionCookieConfig(**kwargs)
+
+    def test_the_env_path_surfaces_it_as_a_config_error(self, monkeypatch):
+        monkeypatch.setenv("APP_SESSION_COOKIE_SAMESITE", "none")
+        monkeypatch.setenv("APP_SESSION_COOKIE_SECURE", "false")
+        with pytest.raises(ResourceyConfigError, match="SameSite=None"):
+            SessionCookieConfig.get_instance()
 
 
 class TestUnwrapClassvar:
