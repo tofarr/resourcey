@@ -22,13 +22,13 @@ import enum
 from collections.abc import AsyncIterator, MutableMapping
 from types import SimpleNamespace
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from pydantic import BaseModel, PrivateAttr, SecretStr
-from sqlalchemy import String
+from sqlalchemy import String, Uuid
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -84,6 +84,16 @@ class Item(AuthzBase):
     __tablename__ = "authz_items"
 
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    label: Mapped[str] = mapped_column(String(100))
+
+
+class OwnedItem(AuthzBase):
+    """A row with a client-settable owner column, scoped by ``Owner``."""
+
+    __tablename__ = "authz_owned_items"
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    user_id: Mapped[UUID | None] = mapped_column(Uuid, nullable=True)
     label: Mapped[str] = mapped_column(String(100))
 
 
@@ -252,18 +262,35 @@ async def sql_resource() -> AsyncIterator[
     await engine.dispose()
 
 
+@pytest_asyncio.fixture
+async def owned_resource() -> AsyncIterator[
+    tuple[async_sessionmaker[AsyncSession], SqlResource[Any, Any]]
+]:
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    resource = SqlResource(OwnedItem, session_factory=maker, path="owned_items")
+    async with engine.begin() as conn:
+        await conn.run_sync(AuthzBase.metadata.create_all)
+    yield maker, resource
+    await engine.dispose()
+
+
 def _dto(resource: SqlResource[Any, Any]) -> type[Any]:
     return resource.get_dto_type()
 
 
 def _authorized(
-    inner: Any, policy: Policy, resource: SqlResource[Any, Any]
+    inner: Any,
+    policy: Policy,
+    resource: SqlResource[Any, Any],
+    user_id: UUID | None = None,
 ) -> AuthorizedService[Any, Any]:
     return AuthorizedService(
         inner,
         policies=[policy],
         id_field=resource.get_id_field(),
         resource_name="items",
+        user_id=user_id,
     )
 
 
@@ -297,6 +324,55 @@ async def test_allow_all_permits_the_full_action_surface(sql_resource):
         assert await service.count() == 1
         await service.delete(edits[0].id)
         assert await service.count() == 0
+
+
+# ---------------------------------------------------------------------------
+# Owner stamping on create
+# ---------------------------------------------------------------------------
+
+
+async def test_owner_stamps_the_caller_over_a_forged_owner(owned_resource):
+    """``create`` is unscoped, so the owner must come from the principal.
+
+    Otherwise a caller sets the owner column to someone else's id and writes rows
+    attributed to them.
+    """
+    _maker, owned = owned_resource
+    caller, victim = uuid4(), uuid4()
+    async with _authorized(await owned.get_service({}), Owner(), owned, caller) as service:
+        created = await service.create(_dto(owned)(label="a", user_id=victim))
+    assert created.user_id == caller
+
+
+async def test_owner_stamps_every_created_row_in_a_batch(owned_resource):
+    _maker, owned = owned_resource
+    caller, victim = uuid4(), uuid4()
+    async with _authorized(await owned.get_service({}), Owner(), owned, caller) as service:
+        edits = await service.apply_edits(
+            [
+                Create(item=_dto(owned)(label="a", user_id=victim)),
+                Create(item=_dto(owned)(label="b")),
+            ]
+        )
+    assert [row.user_id for row in edits] == [caller, caller]
+
+
+async def test_a_policy_without_an_owner_leaves_the_payload_alone(owned_resource):
+    _maker, owned = owned_resource
+    caller = uuid4()
+    async with _authorized(await owned.get_service({}), AllowAll(), owned, caller) as service:
+        created = await service.create(_dto(owned)(label="a", user_id=caller))
+    assert created.user_id == caller
+
+
+def test_owner_stamp_names_the_configured_field():
+    """A renamed owner column is what gets stamped, and only for ``Owner``."""
+    user_id = uuid4()
+    assert Owner(owner_field="author_id").create_stamp(user_id) == {"author_id": user_id}
+    assert Owner().create_stamp(user_id) == {"user_id": user_id}
+    assert Owner().create_stamp(None) == {}
+    assert AllowAll().create_stamp(user_id) == {}
+    assert DenyAll().create_stamp(user_id) == {}
 
 
 async def test_deny_all_enforces_the_matrix(sql_resource):

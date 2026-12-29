@@ -8,7 +8,9 @@ is fail-closed.
 
 Per-action enforcement:
 
-* **create** — a denied policy raises :class:`ForbiddenError` (403).
+* **create** — a denied policy raises :class:`ForbiddenError` (403). An
+  owner-defining policy's :meth:`~resourcey.auth.auth_policy.Policy.create_stamp`
+  is forced onto the payload, overriding anything the caller supplied.
 * **read** — an out-of-scope row raises :class:`NotFoundError` (404) rather than
   403, so a non-permitted id does not leak its existence.
 * **update** / **delete** — the policy filter is folded into the write's own
@@ -35,7 +37,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Sequence
-from typing import Any, Generic, TypeVar
+from typing import Any, Generic, TypeVar, cast
 
 from resourcey.auth.auth_policy import Policy
 from resourcey.core.errors import ResourceyConfigError
@@ -159,7 +161,7 @@ class AuthorizedService(Service[T, K], Generic[T, K]):
         filt = await self._permission_filter(Action.CREATE)
         if isinstance(filt, NoMatchFilter):
             raise ForbiddenError(self._resource_name, Action.CREATE.value)
-        return await self._inner.create(payload)
+        return await self._inner.create(self._stamp_owner(payload))
 
     async def read(self, id: K) -> T:  # noqa: A002
         result = await self._inner.read(id)
@@ -275,7 +277,7 @@ class AuthorizedService(Service[T, K], Generic[T, K]):
                 )
                 flags.append(allowed)
                 if allowed:
-                    permitted.append(edit)
+                    permitted.append(Create(item=self._stamp_owner(edit.item)))
                 continue
             # An update / delete with no identifier cannot be scoped, so it is a miss.
             target = edit.id if isinstance(edit, Delete) else self._payload_id(edit.item)
@@ -305,6 +307,32 @@ class AuthorizedService(Service[T, K], Generic[T, K]):
         if action not in cache:
             cache[action] = await self._permission_filter(action)
         return cache[action]
+
+    def _stamp_owner(self, payload: T) -> T:
+        """Force every owner field a policy declares, whatever the caller sent.
+
+        A create is unscoped — there is no row to scope yet — so ownership would
+        otherwise be whatever the request body says. Only fields the payload
+        model actually declares are stamped: an owner column that is not
+        client-writable is filled by the resource itself.
+        """
+        stamp: dict[str, Any] = {}
+        for policy in self._policies:
+            stamp.update(policy.create_stamp(self._user_id))
+        if not stamp:
+            return payload
+        fields = getattr(type(payload), "model_fields", None)
+        if fields is None:
+            return payload
+        applied = {
+            name: value
+            for name, value in stamp.items()
+            if name in fields and getattr(payload, name, MISSING) != value
+        }
+        if not applied:
+            return payload
+        pydantic_payload = cast("Any", payload)
+        return cast("T", pydantic_payload.model_copy(update=applied))
 
     def _payload_id(self, payload: T) -> Any:
         """The identifier carried on an update payload (``MISSING`` if absent)."""

@@ -82,6 +82,16 @@ class Policy(DiscriminatedUnionMixin, ABC):
     policy serializes to JSON.
     """
 
+    def create_stamp(self, user_id: uuid.UUID | None) -> dict[str, Any]:
+        """Field values a policy forces on a created row; ``{}`` when it owns none.
+
+        :meth:`to_search_filter` cannot scope a row that does not exist yet, so
+        ``create`` is decided on the principal alone. A policy that defines
+        ownership fills that gap here: the value it returns **overrides** the
+        request body, so a caller cannot choose the owner of a row it creates.
+        """
+        return {}
+
     @abstractmethod
     async def to_search_filter(
         self, user_id: uuid.UUID | None, action: Action | str
@@ -157,7 +167,8 @@ class Owner(Policy):
     Read-like and write-by-id actions reduce to ``AttrFilter(owner_field,
     EqFilter(user_id))``, so a row owned by someone else is a 404 and not
     leaked. ``create`` is unscoped — a new row has no owner yet — so it is
-    granted whenever the caller is authenticated. An anonymous caller owns
+    granted whenever the caller is authenticated, and :meth:`create_stamp`
+    supplies the owner the caller cannot choose. An anonymous caller owns
     nothing and is denied.
 
     A **custom action** is neither ``create`` nor read-like, so it reduces to
@@ -169,6 +180,18 @@ class Owner(Policy):
     """
 
     owner_field: str = "user_id"
+
+    def create_stamp(self, user_id: uuid.UUID | None) -> dict[str, Any]:
+        """The owner to force on a created row — the caller's own id.
+
+        ``create`` is unscoped because the row cannot be scoped before it
+        exists, which leaves the owner field to be taken from the request body
+        unless something overrides it. A client-supplied owner would let a caller
+        write rows attributed to someone else, so the stamp wins over it.
+        """
+        if user_id is None:
+            return {}
+        return {self.owner_field: user_id}
 
     async def to_search_filter(
         self, user_id: uuid.UUID | None, action: Action | str
