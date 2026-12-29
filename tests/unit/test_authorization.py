@@ -97,6 +97,16 @@ class OwnedItem(AuthzBase):
     label: Mapped[str] = mapped_column(String(100))
 
 
+class StrOwnedItem(AuthzBase):
+    """A row whose owner column is a string, to pin stamp coercion."""
+
+    __tablename__ = "authz_str_owned_items"
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    user_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    label: Mapped[str] = mapped_column(String(100))
+
+
 class LabelPolicy(Policy):
     """An app-defined policy that scopes rows to a fixed ``label``.
 
@@ -355,6 +365,24 @@ async def test_owner_stamps_every_created_row_in_a_batch(owned_resource):
             ]
         )
     assert [row.user_id for row in edits] == [caller, caller]
+
+
+async def test_owner_stamp_is_coerced_to_a_string_owner_field() -> None:
+    """model_copy does not validate; a UUID stamp must still fit a str column."""
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    resource = SqlResource(StrOwnedItem, session_factory=maker, path="str_owned_items")
+    async with engine.begin() as conn:
+        await conn.run_sync(AuthzBase.metadata.create_all)
+    caller, victim = uuid4(), uuid4()
+    try:
+        async with _authorized(
+            await resource.get_service({}), Owner(), resource, caller
+        ) as service:
+            created = await service.create(_dto(resource)(label="a", user_id=str(victim)))
+        assert created.user_id == str(caller)
+    finally:
+        await engine.dispose()
 
 
 async def test_a_policy_without_an_owner_leaves_the_payload_alone(owned_resource):

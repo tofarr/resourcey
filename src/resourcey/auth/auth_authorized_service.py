@@ -39,6 +39,8 @@ import uuid
 from collections.abc import Sequence
 from typing import Any, Generic, TypeVar, cast
 
+from pydantic import TypeAdapter, ValidationError
+
 from resourcey.auth.auth_policy import Policy
 from resourcey.core.errors import ResourceyConfigError
 from resourcey.core.service import (
@@ -324,15 +326,38 @@ class AuthorizedService(Service[T, K], Generic[T, K]):
         fields = getattr(type(payload), "model_fields", None)
         if fields is None:
             return payload
-        applied = {
-            name: value
-            for name, value in stamp.items()
-            if name in fields and getattr(payload, name, MISSING) != value
-        }
+        applied: dict[str, Any] = {}
+        for name, value in stamp.items():
+            if name not in fields:
+                continue
+            coerced = self._coerce_stamp(name, fields[name].annotation, value)
+            if getattr(payload, name, MISSING) != coerced:
+                applied[name] = coerced
         if not applied:
             return payload
         pydantic_payload = cast("Any", payload)
         return cast("T", pydantic_payload.model_copy(update=applied))
+
+    def _coerce_stamp(self, name: str, annotation: Any, value: Any) -> Any:
+        """Validate a policy's stamp against the field's declared type.
+
+        ``model_copy(update=...)`` does not validate, so a UUID principal id
+        stamped onto a ``str`` owner column would be stored as-is. Validate, and
+        fall back to ``str`` for string-shaped fields; a genuinely incompatible
+        policy is a config error, not a silently mistyped row.
+        """
+        try:
+            return TypeAdapter(annotation).validate_python(value)
+        except ValidationError as exc:
+            if value is not None:
+                try:
+                    return TypeAdapter(annotation).validate_python(str(value))
+                except ValidationError:
+                    pass
+            raise ResourceyConfigError(
+                f"{self._resource_name}: a policy stamped {name!r} with "
+                f"{type(value).__name__}, which does not fit the field type"
+            ) from exc
 
     def _payload_id(self, payload: T) -> Any:
         """The identifier carried on an update payload (``MISSING`` if absent)."""
