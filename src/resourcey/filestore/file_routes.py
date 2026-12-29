@@ -98,7 +98,7 @@ def register_file_routes(
     _add_create_route(router, exposed, builder, path, max_size)
     _add_download_route(router, exposed, store, builder, path, resolved_config)
     _add_content_route(router, exposed, store, builder, path, resolved_config)
-    _add_signed_transfer_routes(router, store)
+    _add_signed_transfer_routes(router, store, resolved_config)
     return router
 
 
@@ -250,13 +250,25 @@ def _add_content_route(
             data = await store.get(id)
             if data is None:
                 raise NotFoundError(id)
-            media_type = getattr(found, "content_type", None) or "application/octet-stream"
-            headers = {}
+            media_type, headers = content_response_headers(
+                getattr(found, "content_type", None),
+                getattr(found, "name", None),
+                config,
+            )
             etag = getattr(found, "etag", None)
             if etag:
                 headers["ETag"] = etag
             return Response(content=data, media_type=media_type, headers=headers)
-        url = store.presign_get(id, expires_in_seconds=config.download_url_ttl_seconds)
+        # S3 serves the object's stored metadata, so the disposition has to ride
+        # on the signed URL or an uploaded ``text/html`` renders in place.
+        disposition = content_disposition(
+            getattr(found, "content_type", None), getattr(found, "name", None), config
+        )
+        url = store.presign_get(
+            id,
+            expires_in_seconds=config.download_url_ttl_seconds,
+            content_disposition=disposition,
+        )
         return RedirectResponse(url=url.url, status_code=status.HTTP_307_TEMPORARY_REDIRECT)
 
     router.add_api_route(
@@ -279,7 +291,9 @@ def _add_content_route(
 # ---------------------------------------------------------------------------
 
 
-def _add_signed_transfer_routes(router: APIRouter, store: FileStore) -> None:
+def _add_signed_transfer_routes(
+    router: APIRouter, store: FileStore, config: FileStoreConfig
+) -> None:
     """Mount the signed ``GET`` transfer endpoint for a signed store.
 
     Only a :class:`~resourcey.filestore.signed_url.SignedFileStore` serves this
@@ -294,13 +308,13 @@ def _add_signed_transfer_routes(router: APIRouter, store: FileStore) -> None:
         if data is None:
             raise NotFoundError(key)
         reported = await store.head(key)
-        headers: dict[str, str] = {}
-        media_type = "application/octet-stream"
-        if reported is not None:
-            if reported.content_type:
-                media_type = reported.content_type
-            if reported.etag:
-                headers["ETag"] = reported.etag
+        media_type, headers = content_response_headers(
+            reported.content_type if reported is not None else None,
+            reported.name if reported is not None else None,
+            config,
+        )
+        if reported is not None and reported.etag:
+            headers["ETag"] = reported.etag
         return Response(content=data, media_type=media_type, headers=headers)
 
     if not _existing_route(router, DEFAULT_SIGNED_URL_PATH, "GET"):
@@ -319,6 +333,43 @@ def _existing_route(router: APIRouter, path: str, method: str) -> bool:
         getattr(r, "path", None) == path and method in (getattr(r, "methods", None) or ())
         for r in router.routes
     )
+
+
+def content_response_headers(
+    media_type: str | None, name: str | None, config: FileStoreConfig
+) -> tuple[str, dict[str, str]]:
+    """The ``Content-Type`` plus headers that keep served bytes inert.
+
+    A file's content type is chosen by the uploading client, so serving it back
+    inline from the API's own origin is stored XSS (``text/html``,
+    ``image/svg+xml``). Only types on ``config.inline_content_types`` render in
+    place; everything else is an attachment. ``nosniff`` stops a browser from
+    second-guessing the type, and the CSP removes any scripting surface from a
+    response that is meant to be a document.
+    """
+    effective = (media_type or "").strip()
+    if not effective or "\r" in effective or "\n" in effective:
+        effective = "application/octet-stream"
+    headers = {
+        "Content-Disposition": content_disposition(media_type, name, config),
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "default-src 'none'; sandbox",
+    }
+    return effective, headers
+
+
+def content_disposition(media_type: str | None, name: str | None, config: FileStoreConfig) -> str:
+    """``inline`` for an allowlisted type, ``attachment`` for everything else."""
+    base = (media_type or "").split(";", 1)[0].strip().lower()
+    inline = {declared.strip().lower() for declared in config.inline_content_types}
+    disposition = "inline" if base in inline else "attachment"
+    return f'{disposition}; filename="{_header_safe_filename(name)}"' if name else disposition
+
+
+def _header_safe_filename(name: str) -> str:
+    """Strip what would break a quoted header value (the name is client-supplied)."""
+    cleaned = "".join(ch for ch in name if ch not in '"\\\r\n;')
+    return cleaned or "download"
 
 
 def _verify(store: SignedFileStore, request: Request, key: str) -> None:

@@ -341,7 +341,10 @@ class _StubS3Client:
         Params: dict[str, Any],  # noqa: N803 - mirrors boto3's keyword
         ExpiresIn: int,  # noqa: N803
     ) -> str:
-        return f"https://s3.example/{Params['Bucket']}/{Params['Key']}?action={action}"
+        overrides = "".join(
+            f"&{key}={value}" for key, value in Params.items() if key.startswith("Response")
+        )
+        return f"https://s3.example/{Params['Bucket']}/{Params['Key']}?action={action}{overrides}"
 
 
 @pytest_asyncio.fixture
@@ -364,6 +367,13 @@ class TestS3FileStore:
     async def test_native_presign_get(self, s3_store: S3FileStore) -> None:
         get = s3_store.presign_get("k1", expires_in_seconds=30)
         assert get.method == "GET"
+
+    async def test_presign_can_force_a_download_disposition(self, s3_store: S3FileStore) -> None:
+        """S3 serves the object's own metadata, so the disposition rides on the URL."""
+        forced = s3_store.presign_get("k1", expires_in_seconds=30, content_disposition="attachment")
+        plain = s3_store.presign_get("k1", expires_in_seconds=30)
+        assert "attachment" in forced.url
+        assert "attachment" not in plain.url
 
     async def test_import_safe_without_boto3(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setitem(sys.modules, "boto3", None)
@@ -772,6 +782,8 @@ async def test_happy_path(client: AsyncClient) -> None:
     assert content.status_code == 200
     assert content.content == b"hhhhh"
     assert content.headers["content-type"].startswith("text/plain")
+    assert content.headers["content-disposition"].startswith("inline")
+    assert content.headers["x-content-type-options"] == "nosniff"
 
     deleted = await client.delete(f"/files/{file_id}")
     assert deleted.status_code == 204
@@ -877,6 +889,57 @@ async def test_the_cross_resource_batch_edit_does_not_reach_files(client: AsyncC
     )
     assert response.status_code == 404
     assert (await client.get(f"/files/{file_id}")).status_code == 200
+
+
+@pytest.mark.parametrize(
+    "content_type",
+    ["text/html", "image/svg+xml", "application/xhtml+xml", "text/html; charset=utf-8"],
+)
+async def test_dangerous_content_types_are_served_as_attachments(
+    client: AsyncClient, content_type: str
+) -> None:
+    """The upload chooses the type, so an HTML upload must not render in place.
+
+    Serving it inline from the API's own origin is stored XSS: the browser runs
+    the attacker's script with the API's cookies. Only allowlisted types render.
+    """
+    created = await client.post(
+        "/files", files={"file": ("evil.html", b"<script>alert(1)</script>", content_type)}
+    )
+    file_id = created.json()["id"]
+    response = await client.get(f"/files/{file_id}/content")
+    assert response.status_code == 200
+    assert response.headers["content-disposition"].startswith("attachment")
+    assert response.headers["x-content-type-options"] == "nosniff"
+    assert "sandbox" in response.headers["content-security-policy"]
+
+
+async def test_an_inline_type_renders_in_place(client: AsyncClient) -> None:
+    created = await client.post("/files", files={"file": ("a.png", b"\x89PNG", "image/png")})
+    response = await client.get(f"/files/{created.json()['id']}/content")
+    assert response.headers["content-disposition"].startswith("inline")
+
+
+async def test_the_attachment_filename_cannot_break_the_header(client: AsyncClient) -> None:
+    """A name with a quote or a newline must not smuggle another header."""
+    name = 'a"; x=1\r\nSet-Cookie: pwn=1.txt'
+    created = await client.post("/files", files={"file": (name, b"x", "text/html")})
+    response = await client.get(f"/files/{created.json()['id']}/content")
+    disposition = response.headers["content-disposition"]
+    assert '"' not in disposition.split("filename=")[1].strip('"')
+    assert "set-cookie" not in {k.lower() for k in response.headers}
+
+
+async def test_the_signed_transfer_route_is_inert_too(client: AsyncClient) -> None:
+    """The signed capability serves bytes too, so it needs the same headers."""
+    created = await client.post(
+        "/files", files={"file": ("evil.html", b"<script>alert(1)</script>", "text/html")}
+    )
+    download = await client.get(f"/files/{created.json()['id']}/download")
+    fetched = await client.get(download.json()["url"])
+    assert fetched.status_code == 200
+    assert fetched.headers["content-disposition"].startswith("attachment")
+    assert fetched.headers["x-content-type-options"] == "nosniff"
 
 
 async def test_signed_url_is_bound_to_its_object(client: AsyncClient) -> None:
