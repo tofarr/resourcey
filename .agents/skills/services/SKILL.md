@@ -274,8 +274,10 @@ the freshness decision.
 `encrypt_value` / `decrypt_value` (at-rest field encryption), the cursor codec,
 and `create_jwe_token` / `decrypt_jwe_token` (auth tokens). `EncryptionKeysConfig`
 parses `APP_ENCRYPTION_KEY_ID` / `_VALUE` and `APP_DECRYPTION_KEYS_<n>_*` for
-rotation; an absent key degrades to a loud dev default (`changeme` + a warning),
-while a partially specified key is a hard `ResourceyConfigError`.
+rotation; an absent key generates a random per-process key (so nothing is
+forgeable, but data does not survive a restart) and warns, while a partially
+specified key is a hard `ResourceyConfigError`. `APP_ALLOW_INSECURE_DEFAULT_KEY=true`
+restores the published `changeme` key for local development only.
 `get_encryption_service()` / `clear_encryption_service_cache()` are the
 process-wide edge.
 
