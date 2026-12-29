@@ -45,7 +45,7 @@ from pydantic import (
     field_validator,
 )
 
-from resourcey.core.dto import RestModels, request_to_dto
+from resourcey.core.dto import RestModels, project_read, request_to_dto
 from resourcey.core.errors import InvalidInputError
 from resourcey.core.manifest import Manifest
 from resourcey.core.resource import Resource
@@ -63,7 +63,7 @@ from resourcey.http.http_config import RequestLimitsConfig
 
 # Shared with the singular routes: a batch response is projected and serialised
 # exactly like a single write, so the helpers live there.
-from resourcey.http.routes import _dump, _id_python_type, _project, _route
+from resourcey.http.routes import _dump, _id_python_type, _route
 from resourcey.util.search_filter import SearchFilter
 
 DEFAULT_BATCH_PATH = "/batch-edit"
@@ -462,5 +462,5 @@ def _project_edit_result(
     if isinstance(edit, Delete) or result is None:
         return None
     if isinstance(edit, Create):
-        return _project(result, models.create_response, context)
-    return _project(result, models.update_response, context)
+        return project_read(result, models.create_response, context)
+    return project_read(result, models.update_response, context)

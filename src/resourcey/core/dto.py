@@ -765,3 +765,18 @@ def request_to_dto(dto_model: type[BaseModel], payload: BaseModel) -> BaseModel:
     drop an explicit ``None`` (so a PATCH could never clear a field).
     """
     return dto_model.model_validate(payload.model_dump(exclude_unset=True))
+
+
+def project_read(
+    instance: Any, model: type[BaseModel], context: dict[str, Any] | None = None
+) -> BaseModel | None:
+    """Project a DTO instance onto a derived REST model, dropping ``MISSING``.
+
+    ``context`` is threaded into ``model_validate`` so a secret-bearing field
+    loads per the convention. Returns the validated model instance (not a dict)
+    so a cache strategy hashes exactly the representation that is serialised.
+    """
+    if instance is None:
+        return None
+    values = {name: value for name, value in vars(instance).items() if value is not MISSING}
+    return model.model_validate(values, context=context)

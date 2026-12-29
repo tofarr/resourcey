@@ -32,7 +32,7 @@ from pydantic import (
 from sqlalchemy.exc import IntegrityError
 
 from resourcey.cache.cache_header import CacheHeader
-from resourcey.core.dto import RestModels, request_to_dto
+from resourcey.core.dto import RestModels, project_read, request_to_dto
 from resourcey.core.errors import ConflictError, InvalidInputError, UnsupportedFilterError
 from resourcey.core.resource import Resource
 from resourcey.core.service import (
@@ -46,7 +46,6 @@ from resourcey.core.service import (
 )
 from resourcey.http.dependency_builder import DependencyBuilder, OpenDependencyBuilder
 from resourcey.http.http_config import RequestLimitsConfig
-from resourcey.util.missing import MISSING
 from resourcey.util.naming import humanize, pluralize
 from resourcey.util.search_filter import SEPARATOR, SearchFilter, build_filter
 
@@ -415,7 +414,7 @@ def _add_create_route(
     async def handler(request, payload, service=Depends(service_dep)):  # type: ignore[no-untyped-def]  # noqa: B008
         created = await service.create(request_to_dto(dto_model, payload))
         context = service.serialization_context()
-        projected = _project(created, models.create_response, context)
+        projected = project_read(created, models.create_response, context)
         header = _header_for(strategy, [projected], context, service)
         return _cached_json_response(
             request, _dump(projected, context), header, status.HTTP_201_CREATED
@@ -452,7 +451,7 @@ def _add_read_route(
     async def handler(request, id, service=Depends(service_dep)):  # type: ignore[no-untyped-def]  # noqa: A002, B008
         found = await service.read(id)
         context = service.serialization_context()
-        projected = _project(found, models.read_response, context)
+        projected = project_read(found, models.read_response, context)
         header = _header_for(strategy, [projected], context, service)
         return _cached_json_response(request, _dump(projected, context), header)
 
@@ -484,7 +483,7 @@ def _add_update_route(
     async def handler(request, id, payload, service=Depends(service_dep)):  # type: ignore[no-untyped-def]  # noqa: A002, B008
         updated = await service.update(_update_dto(dto_model, id_field, id, payload))
         context = service.serialization_context()
-        projected = _project(updated, models.update_response, context)
+        projected = project_read(updated, models.update_response, context)
         header = _header_for(strategy, [projected], context, service)
         return _cached_json_response(request, _dump(projected, context), header)
 
@@ -676,7 +675,7 @@ def _add_batch_read_route(
         _check_batch_read_ids(len(id), cap)
         found = await service.batch_read(list(id))
         context = service.serialization_context()
-        items = [_project(item, models.search_response, context) for item in found]
+        items = [project_read(item, models.search_response, context) for item in found]
         header = _header_for(strategy, items, context, service)
         return _cached_json_response(request, _dump(items, context), header)
 
@@ -724,21 +723,6 @@ def _route(
     )
 
 
-def _project(
-    instance: Any, model: type[BaseModel], context: dict[str, Any] | None = None
-) -> BaseModel | None:
-    """Project a DTO instance onto a derived REST model (dropping ``MISSING``).
-
-    ``context`` is threaded into ``model_validate`` so a secret-bearing field
-    loads per the convention. Returns the validated model instance (not a dict)
-    so the cache strategy hashes exactly the representation that is serialised.
-    """
-    if instance is None:
-        return None
-    values = {name: value for name, value in vars(instance).items() if value is not MISSING}
-    return model.model_validate(values, context=context)
-
-
 def _dump(projected: Any, context: dict[str, Any] | None = None) -> Any:
     """Serialise a projected model / list / scalar to a JSON-ready value."""
     if isinstance(projected, BaseModel):
@@ -756,7 +740,7 @@ def _page_body(
     The projected items are returned alongside the body so the cache strategy
     hashes the same representations the response carries.
     """
-    items = [_project(item, search_response, context) for item in page.items]
+    items = [project_read(item, search_response, context) for item in page.items]
     return {
         "items": [_dump(item, context) for item in items],
         "limit": page.limit,

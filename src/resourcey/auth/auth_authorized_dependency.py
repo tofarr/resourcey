@@ -44,10 +44,10 @@ from resourcey.auth.auth_principal import (
     optional_principal,
     required_principal,
 )
+from resourcey.core.dto import project_read
 from resourcey.core.resource import Resource
 from resourcey.core.service import Service
 from resourcey.http.dependency_builder import DependencyBuilder, request_ctx
-from resourcey.util.missing import MISSING
 
 
 class Posture(StrEnum):
@@ -144,14 +144,8 @@ class AuthorizedDependencyBuilder(DependencyBuilder):
 
 
 def _project_read(service: Any, read_model: Any, row: Any) -> Any:
-    """Project a DTO onto the resource's read model, threading the serialization context.
-
-    Mirrors the transport's projection: every field the read model declares is
-    taken from the row, and the service's context decides a secret-bearing field
-    (a one-time reveal is preserved).
-    """
-    values = {name: value for name, value in vars(row).items() if value is not MISSING}
-    return read_model.model_validate(values, context=service.serialization_context())
+    """Project the row onto the read model, threading the service's serialization context."""
+    return project_read(row, read_model, service.serialization_context())
 
 
 def _response_is_caller_scoped(policies: list[Any]) -> bool:

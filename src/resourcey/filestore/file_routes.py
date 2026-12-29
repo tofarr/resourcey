@@ -35,6 +35,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, FastAPI, File, Request, Response, UploadFile, status
 from fastapi.responses import JSONResponse, RedirectResponse
 
+from resourcey.core.dto import project_read
 from resourcey.core.errors import InvalidInputError, ResourceyConfigError
 from resourcey.core.resource import Resource
 from resourcey.core.service import NotFoundError
@@ -46,7 +47,6 @@ from resourcey.http.routes import (
     _cached_json_response,
     _dump,
     _header_for,
-    _project,
     _resource_display_name,
     _service_dependency,
     register_routes,
@@ -147,7 +147,7 @@ def _add_create_route(
         payload = dto_model(name=name, content_type=content_type, content=b"".join(chunks))
         created = await service.create(payload)
         context = service.serialization_context()
-        projected = _project(created, models.create_response, context)
+        projected = project_read(created, models.create_response, context)
         header = _header_for(strategy, [projected], context, service)
         return _cached_json_response(
             request, _dump(projected, context), header, status.HTTP_201_CREATED
