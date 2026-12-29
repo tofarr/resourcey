@@ -63,7 +63,7 @@ def token_is_expired(claims: dict[str, Any], *, now: datetime | None = None) -> 
         return True
     try:
         expires_at = datetime.fromtimestamp(float(exp), tz=UTC)
-    except (TypeError, ValueError, OSError):
+    except (TypeError, ValueError, OSError, OverflowError):
         return True
     return (now if now is not None else datetime.now(UTC)) >= expires_at
 
@@ -161,8 +161,8 @@ class CookieAuthenticator(Authenticator):
         if exp is None:
             return False
         try:
-            expires_at = datetime.fromtimestamp(int(exp), tz=UTC)
-        except (TypeError, ValueError, OSError):
+            expires_at = datetime.fromtimestamp(float(exp), tz=UTC)
+        except (TypeError, ValueError, OSError, OverflowError):
             return False
         threshold = (
             expires_at - self.refresh_after if self.refresh_after is not None else expires_at

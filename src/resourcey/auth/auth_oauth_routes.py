@@ -410,7 +410,10 @@ def _principal_from_session(
     """The principal a session cookie names, if the session is still valid.
 
     An expired session is refused: renewal must not extend a session past the
-    bound ``CookieAuthenticator`` enforces, or expiry means nothing.
+    bound ``CookieAuthenticator`` enforces, or expiry means nothing. A session
+    with no ``exp`` is refused for the same reason: ``allow_no_expiry`` lets such
+    a cookie *authenticate*, but renewal has no bound to extend, so
+    ``/oauth/refresh`` is deliberately stricter than the authenticator.
     """
     raw = request.cookies.get(session.session_cookie_name)
     if not raw:

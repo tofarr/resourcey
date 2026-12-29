@@ -924,6 +924,24 @@ async def test_refresh_route_rejects_an_expired_session(
     assert "refresh" in response.text.lower()
 
 
+async def test_refresh_route_rejects_a_session_without_an_expiry(
+    maker: async_sessionmaker[AsyncSession], rsa_key: RSAKey
+) -> None:
+    """Renewal has no bound to extend; allow_no_expiry authenticates but cannot refresh."""
+    app, _ = _flow_app(maker, rsa_key)
+    unbounded = _encryption().create_jwe_token({"sub": str(USER_ID)})
+    transport = ASGITransport(app=app)
+    async with AsyncClient(
+        transport=transport,
+        base_url="http://test",
+        follow_redirects=False,
+        cookies={"session": unbounded},
+    ) as c:
+        response = await c.post("/oauth/refresh", params={"client": "c1"})
+    assert response.status_code == 400
+    assert "refresh" in response.text.lower()
+
+
 # ---------------------------------------------------------------------------
 # configure_oauth
 # ---------------------------------------------------------------------------

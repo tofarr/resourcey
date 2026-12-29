@@ -137,7 +137,9 @@ which builds the whole set in one call).
 `refresh_url` (the provider's token endpoint) is unrelated to
 `CookieAuthenticator.refresh_after` (the framework's own early-refresh margin
 *before* `exp`). `exp` itself is enforced by `CookieAuthenticator`, and
-`/oauth/refresh` refuses an expired session, so renewal cannot outlive it.
+`/oauth/refresh` refuses an expired session (and one without `exp`, even when
+`CookieAuthenticator.allow_no_expiry` accepts it), so renewal cannot outlive a
+bound.
 
 See `specs/oauth.qnt`.
 
