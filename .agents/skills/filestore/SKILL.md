@@ -67,6 +67,13 @@ Three mediums:
   dependency is `resourcey[s3]`. A single-`PUT` cap applies
   (`S3_MAX_PUT_BYTES`, 5 GiB); multipart is out of scope.
 
+An upload is **capped by default** (`DEFAULT_MAX_UPLOAD_SIZE`, 10 MiB, env
+`APP_MAX_SIZE`), because the body is buffered before it reaches the medium: an
+uncapped upload is a memory-exhaustion lever. The cap is checked twice — once
+against the declared `Content-Length` (plus multipart slack) before the body is
+read, and once against the running total for a chunked upload that declares
+nothing. `FileResource(max_size=None)` lifts it for one resource.
+
 `FileStoreConfig` (a `BaseConfig`) selects the medium with no code change
 through a `LazyField`: `APP_MEDIUM_CLASS` names a `FileStore` subclass, and its
 own fields then parse under the `APP_MEDIUM_` prefix. Unset selects
