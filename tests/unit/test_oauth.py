@@ -904,6 +904,26 @@ async def test_refresh_route_uses_the_stored_token(
         assert "session" in response.cookies
 
 
+async def test_refresh_route_rejects_an_expired_session(
+    maker: async_sessionmaker[AsyncSession], rsa_key: RSAKey
+) -> None:
+    """An expired session must not be renewed: expiry would mean nothing."""
+    app, _ = _flow_app(maker, rsa_key)
+    expired = _encryption().create_jwe_token(
+        {"sub": str(USER_ID), "exp": int((datetime.now(UTC) - timedelta(hours=1)).timestamp())}
+    )
+    transport = ASGITransport(app=app)
+    async with AsyncClient(
+        transport=transport,
+        base_url="http://test",
+        follow_redirects=False,
+        cookies={"session": expired},
+    ) as c:
+        response = await c.post("/oauth/refresh", params={"client": "c1"})
+    assert response.status_code == 400
+    assert "refresh" in response.text.lower()
+
+
 # ---------------------------------------------------------------------------
 # configure_oauth
 # ---------------------------------------------------------------------------

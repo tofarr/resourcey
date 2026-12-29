@@ -30,7 +30,8 @@ Then `AuthorizedService` enforces the resolved policies on every action.
   empty and resolves per request from `id`.
 * **`AuthResult`** — one attempt's outcome, keeping **absent** (no credential)
   and **invalid** (presented but rejected) distinguishable, plus
-  `refresh_recommended` for a cookie past its freshness threshold.
+  `refresh_recommended` for a cookie inside its early-refresh window. A cookie
+  at or past its `exp` is *invalid*, not merely stale.
 * **`Authenticator`** — `authenticate(request) -> AuthResult`,
   `dependency()` (the request-cached FastAPI dependency), `challenge()` (the
   `WWW-Authenticate` value).
@@ -134,8 +135,9 @@ clamped to the IdP token's), and `auth_oauth_setup.py` (`configure_oauth(...)`,
 which builds the whole set in one call).
 
 `refresh_url` (the provider's token endpoint) is unrelated to
-`CookieAuthenticator.refresh_after` (the framework's own cookie-staleness
-margin).
+`CookieAuthenticator.refresh_after` (the framework's own early-refresh margin
+*before* `exp`). `exp` itself is enforced by `CookieAuthenticator`, and
+`/oauth/refresh` refuses an expired session, so renewal cannot outlive it.
 
 See `specs/oauth.qnt`.
 
