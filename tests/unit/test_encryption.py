@@ -13,10 +13,10 @@ import logging
 from datetime import timedelta
 
 import pytest
-from pydantic import Field
 
 from resourcey.config.config_base import _reset_config_prefix
 from resourcey.core.errors import ResourceyConfigError
+from resourcey.encryption import encryption_config as encryption_config_module
 from resourcey.encryption.encryption_config import (
     EncryptionKeyConfig,
     EncryptionKeysConfig,
@@ -86,14 +86,46 @@ def test_key_serialization_exposes_secrets_with_context():
 # ---------------------------------------------------------------------------
 
 
-def test_absent_key_yields_the_dev_default_and_warns(monkeypatch, caplog):
+def test_absent_key_generates_a_random_key_and_warns(monkeypatch, caplog):
     monkeypatch.delenv("APP_ENCRYPTION_KEY_ID", raising=False)
     monkeypatch.delenv("APP_ENCRYPTION_KEY_VALUE", raising=False)
+    monkeypatch.delenv("APP_ALLOW_INSECURE_DEFAULT_KEY", raising=False)
     with caplog.at_level(logging.WARNING, logger="resourcey.encryption.encryption_config"):
         config = EncryptionKeysConfig.get_instance()
-    assert config.encryption_key.value.get_secret_value() == "changeme"
-    assert "Using Default Encryption Key" in caplog.text
+    value = config.resolved_encryption_key.value.get_secret_value()
+    assert value != "changeme"
+    assert len(value) >= 32
+    assert "No encryption key configured" in caplog.text
+    assert "random per-process key" in caplog.text
     assert "APP_ENCRYPTION_KEY_VALUE" in caplog.text
+    # The random fallback is registered for decryption like any other key.
+    assert [k.id for k in config.decryption_keys] == [config.resolved_encryption_key.id]
+
+
+def test_default_keys_are_not_shared_between_configs():
+    """An absent key must not be a constant: two configs get different keys."""
+    first = EncryptionKeysConfig()
+    second = EncryptionKeysConfig()
+    assert (
+        first.resolved_encryption_key.value.get_secret_value()
+        != second.resolved_encryption_key.value.get_secret_value()
+    )
+    token = EncryptionService(first).encrypt_value("hi")
+    assert EncryptionService(first).decrypt_value(token) == "hi"
+    with pytest.raises(ValueError):
+        EncryptionService(second).decrypt_value(token)
+
+
+def test_insecure_default_key_is_opt_in(monkeypatch, caplog):
+    """The published key is available only when the operator asks for it."""
+    monkeypatch.delenv("APP_ENCRYPTION_KEY_ID", raising=False)
+    monkeypatch.delenv("APP_ENCRYPTION_KEY_VALUE", raising=False)
+    monkeypatch.setenv("APP_ALLOW_INSECURE_DEFAULT_KEY", "true")
+    with caplog.at_level(logging.WARNING, logger="resourcey.encryption.encryption_config"):
+        config = EncryptionKeysConfig.get_instance()
+    assert config.resolved_encryption_key.value.get_secret_value() == "changeme"
+    assert "insecure default encryption key" in caplog.text
+    assert "anyone can forge" in caplog.text
 
 
 def test_present_key_suppresses_the_warning(monkeypatch, caplog):
@@ -101,9 +133,10 @@ def test_present_key_suppresses_the_warning(monkeypatch, caplog):
     monkeypatch.setenv("APP_ENCRYPTION_KEY_VALUE", "s3cret")
     with caplog.at_level(logging.WARNING, logger="resourcey.encryption.encryption_config"):
         config = EncryptionKeysConfig.get_instance()
-    assert config.encryption_key.id == "prod"
-    assert config.encryption_key.value.get_secret_value() == "s3cret"
-    assert "Using Default Encryption Key" not in caplog.text
+    assert config.resolved_encryption_key.id == "prod"
+    assert config.resolved_encryption_key.value.get_secret_value() == "s3cret"
+    assert "No encryption key configured" not in caplog.text
+    assert "insecure default encryption key" not in caplog.text
 
 
 def test_parses_decryption_keys_from_env(monkeypatch):
@@ -116,21 +149,20 @@ def test_parses_decryption_keys_from_env(monkeypatch):
     assert [k.id for k in config.decryption_keys] == ["prod", "old"]
 
 
-def test_default_factory_is_lazy_not_at_class_definition():
-    """The factory runs per construction, not when the class is declared."""
+def test_default_key_is_generated_per_construction_not_at_class_definition(monkeypatch):
+    """The fallback key is generated when a config is built, not at import."""
     calls: list[int] = []
+    original = encryption_config_module._random_default_key
 
-    def factory() -> EncryptionKeyConfig:
+    def spy() -> EncryptionKeyConfig:
         calls.append(1)
-        return EncryptionKeyConfig(value="changeme")
+        return original()
 
-    class Fresh(EncryptionKeysConfig):
-        encryption_key: EncryptionKeyConfig = Field(default_factory=factory)
-
-    assert calls == []  # declaring the class did not run the factory
-    Fresh()
+    monkeypatch.setattr(encryption_config_module, "_random_default_key", spy)
+    assert calls == []  # importing / declaring the class did not generate a key
+    EncryptionKeysConfig()
     assert len(calls) == 1
-    Fresh()
+    EncryptionKeysConfig()
     assert len(calls) == 2
 
 
@@ -187,7 +219,7 @@ def test_app_config_exposes_both_blocks(monkeypatch):
     AppConfig.clear_instance_cache()
     config = AppConfig.get_instance()
     assert [c.name for c in config.sql_connections] == ["main"]
-    assert config.encryption_key.id == "prod"
+    assert config.resolved_encryption_key.id == "prod"
     # Per-class caches are independent, though the values agree.
     assert AppConfig.get_instance() is not SqlConfig.get_instance()
 
@@ -239,7 +271,7 @@ def test_decryption_selects_the_key_from_the_kid_header():
 
     rotated = EncryptionKeysConfig(
         encryption_key=EncryptionKeyConfig(id="new", value="new-secret"),
-        decryption_keys=[old.encryption_key],
+        decryption_keys=[old.resolved_encryption_key],
     )
     service = EncryptionService(rotated)
     assert service.decryption_key_ids == ["new", "old"]
