@@ -35,6 +35,7 @@ from fastapi import APIRouter, FastAPI, Request, status
 from fastapi.responses import JSONResponse, RedirectResponse
 
 from resourcey.auth.auth_config import SessionCookieConfig
+from resourcey.auth.auth_cookie import token_is_expired
 from resourcey.auth.auth_oauth import OAuthAuthenticator
 from resourcey.auth.auth_oauth_config import IdpConfig
 from resourcey.auth.auth_oauth_provider import (
@@ -406,12 +407,22 @@ def _read_flow_state(
 def _principal_from_session(
     request: Request, session: SessionCookieConfig, encryption: EncryptionService
 ) -> Principal | None:
+    """The principal a session cookie names, if the session is still valid.
+
+    An expired session is refused: renewal must not extend a session past the
+    bound ``CookieAuthenticator`` enforces, or expiry means nothing. A session
+    with no ``exp`` is refused for the same reason: ``allow_no_expiry`` lets such
+    a cookie *authenticate*, but renewal has no bound to extend, so
+    ``/oauth/refresh`` is deliberately stricter than the authenticator.
+    """
     raw = request.cookies.get(session.session_cookie_name)
     if not raw:
         return None
     try:
         claims = encryption.decrypt_jwe_token(raw)
     except (ValueError, KeyError, TypeError):
+        return None
+    if not isinstance(claims, dict) or token_is_expired(claims):
         return None
     try:
         user_id = _as_uuid(claims.get(_SUB_CLAIM))

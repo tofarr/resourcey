@@ -3,6 +3,10 @@
 Vendored from the OpenHands Software Agent SDK (written by the same author) so
 that resourcey has no external dependency on the SDK. Behaviour is identical;
 only the import path and the deprecated `OpenHandsModel` alias were trimmed.
+
+Local divergence: a function-scoped subclass is kept out of the kind registry
+rather than raising. It is not addressable on the wire either way, but raising
+let one test-local subclass poison every deserialization of the base.
 """
 
 import inspect
@@ -144,18 +148,20 @@ def _get_checked_concrete_subclasses(cls: type) -> dict[str, type]:
 
     result: dict[str, type] = {}
     for sub in get_known_concrete_subclasses(cls):
+        # A function-scoped class cannot be named on the wire: it may be gone by
+        # the time a later payload is deserialized. Such a class is behaviour
+        # only, so keep it out of the kind registry. It must not break resolution
+        # of the stable module-level kinds beside it either -- a single local
+        # subclass anywhere in the hierarchy used to poison every deserialization
+        # of the base.
+        if "<locals>" in sub.__qualname__:
+            continue
         existing = result.get(sub.__name__)
         if existing:
             raise ValueError(
                 f"Duplicate class definition for {cls.__module__}.{cls.__name__}: "
                 f"{existing.__module__}.{existing.__name__} : "
                 f"{sub.__module__}.{sub.__name__}"
-            )
-        if "<locals>" in sub.__qualname__:
-            raise ValueError(
-                f"Local classes not supported! {sub.__module__}.{sub.__name__} "
-                f"/ {cls.__module__}.{cls.__name__} "
-                "(Since they may not exist at deserialization time)"
             )
         result[sub.__name__] = sub
     _checked_cache[cls] = (_subclass_generation, result)
