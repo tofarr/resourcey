@@ -88,6 +88,15 @@ class SentTo(SearchFilter[Message]):
         raise NotImplementedError("pushdown only: this node has no in-memory predicate")
 
 
+class PrefixFilter(SearchFilter[Any]):
+    """A custom value leaf, used to exercise ``ValueRule``'s operator seam."""
+
+    value: str
+
+    def matches(self, value: Any) -> bool:  # pragma: no cover - pushdown only
+        raise NotImplementedError
+
+
 @dataclass(frozen=True)
 class SentToRule(SqlFilterRule):
     """``SentTo`` as a correlated ``EXISTS``."""
@@ -245,12 +254,6 @@ class TestRuleExtensionPoints:
 
     async def test_a_custom_value_leaf_extends_the_value_rule(self) -> None:
         """``ValueRule.operators`` is the extension point for an app's own leaf."""
-
-        class PrefixFilter(SearchFilter[Any]):
-            value: str
-
-            def matches(self, value: Any) -> bool:  # pragma: no cover - pushdown only
-                raise NotImplementedError
 
         from resourcey.sql.filter_converter import (
             STANDARD_VALUE_OPERATORS,
