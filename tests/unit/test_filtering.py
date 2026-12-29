@@ -65,6 +65,15 @@ class Row:
         self.__dict__.update(values)
 
 
+class UnmappedFilter(SearchFilter[Any]):
+    """A custom node with no SQL rule, for the fail-closed path."""
+
+    value: int = 1
+
+    def matches(self, value: Any) -> bool:  # pragma: no cover - never reached
+        return True
+
+
 # ---------------------------------------------------------------------------
 # Core: matches + normalisation
 # ---------------------------------------------------------------------------
@@ -393,17 +402,11 @@ class TestSqlConversion:
         assert await _ids(resource, not_(OrFilter(filters=()))) == [1, 2, 3]
 
     async def test_negated_unbound_value_filter_raises(self) -> None:
-        class Unknown(SearchFilter[Any]):
-            value: int = 1
-
-            def matches(self, value: Any) -> bool:
-                return True
-
         converter = SqlFilterConverter(SqlFilterContext(columns={"id": Thing.__table__.c.id}))
         with pytest.raises(UnsupportedFilterError, match="No SQL conversion"):
-            await converter.condition(Unknown())
+            await converter.condition(UnmappedFilter())
         with pytest.raises(UnsupportedFilterError, match="No SQL conversion"):
-            await converter.condition(Unknown(), negated=True)
+            await converter.condition(UnmappedFilter(), negated=True)
         with pytest.raises(UnsupportedFilterError, match="bound column"):
             await converter.condition(EqFilter(value=1), negated=True)
 

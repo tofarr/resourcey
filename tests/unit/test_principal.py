@@ -6,7 +6,8 @@ FastAPI transport, and real resources — with no mocks. Covered:
 * the ``Principal`` representation (anonymous / user / service, roles, claims);
 * ``AuthResult``'s absent / invalid / authenticated distinction;
 * ``CookieAuthenticator`` — a valid cookie, a tampered one, a cookie with no
-  ``sub``, and the stale-but-still-authenticated notion of ``exp``;
+  ``sub``, the hard ``exp`` boundary, the early-refresh window, and the
+  principal-store re-check;
 * ``CompositeAuthenticator`` — first method wins, and absent vs invalid;
 * the ``PolicyResolver`` seam, including a resource/principal-dependent app
   resolver and the OR-combination of several policies;
@@ -56,6 +57,7 @@ from resourcey.encryption.encryption_config import (
     EncryptionKeysConfig,
 )
 from resourcey.encryption.encryption_service import EncryptionService
+from resourcey.list.list_resource import ListResource
 
 USER_ID = uuid4()
 
@@ -163,13 +165,21 @@ async def test_cookie_without_sub_is_invalid(cookie_authenticator):
     assert result.credential_valid is False
 
 
-async def test_expired_cookie_is_stale_but_still_authenticated():
+async def test_expired_cookie_is_invalid():
+    """``exp`` is the session's hard end, not a hint the browser enforces."""
     authenticator = CookieAuthenticator(cookie_name="sid", encryption_service=_service())
     token = _cookie(_service(), exp_in=-10)
     result = await _authenticate(authenticator, {"sid": token})
-    assert result.credential_valid is True
-    assert result.principal is not None
-    assert result.refresh_recommended is True
+    assert result.credential_present is True
+    assert result.credential_valid is False
+    assert result.principal is None
+
+
+async def test_cookie_at_the_expiry_boundary_is_invalid():
+    authenticator = CookieAuthenticator(cookie_name="sid", encryption_service=_service())
+    token = _cookie(_service(), exp_in=0)
+    result = await _authenticate(authenticator, {"sid": token})
+    assert result.credential_valid is False
 
 
 async def test_cookie_inside_the_refresh_window_is_stale():
@@ -183,14 +193,66 @@ async def test_cookie_inside_the_refresh_window_is_stale():
     assert result.refresh_recommended is True
 
 
-async def test_cookie_without_exp_never_goes_stale():
+async def test_cookie_without_exp_is_invalid_by_default():
+    """No expiry is no bound, so the default refuses it."""
     authenticator = CookieAuthenticator(
         cookie_name="sid", encryption_service=_service(), refresh_after=timedelta(seconds=1)
     )
     token = _cookie(_service(), exp_in=None)
     result = await _authenticate(authenticator, {"sid": token})
+    assert result.credential_present is True
+    assert result.credential_valid is False
+
+
+async def test_allow_no_expiry_accepts_an_unbounded_cookie():
+    authenticator = CookieAuthenticator(
+        cookie_name="sid",
+        encryption_service=_service(),
+        refresh_after=timedelta(seconds=1),
+        allow_no_expiry=True,
+    )
+    token = _cookie(_service(), exp_in=None)
+    result = await _authenticate(authenticator, {"sid": token})
     assert result.credential_valid is True
     assert result.refresh_recommended is False
+
+
+class Account(BaseModel):
+    """A minimal principal store row: just an id and the ``enabled`` flag."""
+
+    id: UUID
+    enabled: bool = True
+
+
+async def test_disabled_principal_is_rejected():
+    """A cookie for a disabled account stops working, not just lapses later."""
+    resource = ListResource([Account(id=USER_ID, enabled=False)])
+    authenticator = CookieAuthenticator(
+        cookie_name="sid", encryption_service=_service(), user_resource=resource
+    )
+    result = await _authenticate(authenticator, {"sid": _cookie(_service())})
+    assert result.credential_valid is False
+    assert result.principal is None
+
+
+async def test_missing_principal_is_rejected():
+    resource = ListResource([], model=Account)
+    authenticator = CookieAuthenticator(
+        cookie_name="sid", encryption_service=_service(), user_resource=resource
+    )
+    result = await _authenticate(authenticator, {"sid": _cookie(_service())})
+    assert result.credential_valid is False
+
+
+async def test_enabled_principal_authenticates():
+    resource = ListResource([Account(id=USER_ID, enabled=True)])
+    authenticator = CookieAuthenticator(
+        cookie_name="sid", encryption_service=_service(), user_resource=resource
+    )
+    result = await _authenticate(authenticator, {"sid": _cookie(_service())})
+    assert result.credential_valid is True
+    assert result.principal is not None
+    assert result.principal.id == USER_ID
 
 
 # ---------------------------------------------------------------------------
