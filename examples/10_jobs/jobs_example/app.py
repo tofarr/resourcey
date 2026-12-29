@@ -121,8 +121,12 @@ def build_app(
     manager = session_manager or default_session_manager
 
     # The **inner** jobs resource is what the runner writes through; the view is
-    # what the REST surface registers.
-    inner_jobs = jobs_resource(session_manager=manager)
+    # what the REST surface registers. ``enqueueable_kinds`` is the one kind this
+    # app lets a client name in a POST body -- everything else it declares stays
+    # runner-only.
+    inner_jobs = jobs_resource(
+        session_manager=manager, enqueueable_kinds=frozenset({"EchoJobDetails"})
+    )
 
     runner = JobRunner(
         inner_jobs,

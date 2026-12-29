@@ -20,6 +20,7 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from httpx import AsyncClient
+from jobs_example.jobs import BoomJobDetails
 
 from resourcey.auth.auth_api_key import API_KEY_HEADER_NAME
 from resourcey.jobs.jobs_model import Job, JobStatus
@@ -135,9 +136,11 @@ async def test_enqueue_stamps_the_creator_from_the_principal(
 
 
 async def test_failing_job_retries_then_errors(client: AsyncClient, wired: tuple) -> None:
-    _client, manager, _app, _runner = wired
-    created = await _enqueue(client, USER_KEY, "BoomJobDetails", max_attempts=3)
-    job_id = UUID(created["id"])
+    _client, manager, _app, runner = wired
+    # BoomJobDetails is not on the app's enqueueable_kinds: it exists for the
+    # failure path, not for clients, so the producer enqueues it internally.
+    created = await runner.enqueue(BoomJobDetails(message="boom"), max_attempts=3)
+    job_id = created.id
     jobs = await _wait_until(
         manager,
         lambda js: any(j.id == job_id and j.status == JobStatus.ERROR for j in js),

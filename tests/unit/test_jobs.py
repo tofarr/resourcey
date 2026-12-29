@@ -43,6 +43,7 @@ from resourcey.jobs.jobs_config import DEFAULT_MAX_SECONDS_FOR_RUN, JobsConfig
 from resourcey.jobs.jobs_details import JobDetails, JobRun, LogJobDetails
 from resourcey.jobs.jobs_model import (
     CLIENT_STATUS_TYPE,
+    DEFAULT_ENQUEUEABLE_KINDS,
     Job,
     JobsBase,
     JobStatus,
@@ -118,7 +119,11 @@ async def jobs() -> AsyncIterator[tuple[async_sessionmaker[AsyncSession], object
     maker = async_sessionmaker(engine, expire_on_commit=False)
     async with engine.begin() as conn:
         await conn.run_sync(JobsBase.metadata.create_all)
-    yield maker, jobs_resource(session_factory=maker)
+    # LogJobDetails is the kind this test app deliberately opens to clients.
+    yield (
+        maker,
+        jobs_resource(session_factory=maker, enqueueable_kinds=frozenset({"LogJobDetails"})),
+    )
     await engine.dispose()
 
 
@@ -580,6 +585,48 @@ async def test_creator_reads_only_its_own_jobs_and_admin_reads_all(jobs_client):
     admin = await jobs_client.get("/jobs", headers=_auth(ADMIN_KEY))
     messages = sorted(i["job_details"]["message"] for i in admin.json()["items"])
     assert messages == ["alice", "bob"]
+
+
+def test_no_job_kind_is_client_enqueueable_by_default() -> None:
+    """The body names a class the runner executes, so the default is deny."""
+    assert frozenset() == DEFAULT_ENQUEUEABLE_KINDS
+    assert jobs_resource()._enqueueable_kinds == DEFAULT_ENQUEUEABLE_KINDS
+
+
+def _view_app(inner):  # type: ignore[no-untyped-def]
+    """A REST app over ``inner``, with the same owner-scoping policy as ``jobs_client``."""
+    key_inner = config_api_key_resource(_keys())
+    builder = AuthorizedDependencyBuilder(
+        authenticator=ApiKeyAuthenticator(key_resource=key_inner),
+        policy_resolver=JOBS_POLICIES,
+        posture=Posture.OPTIONAL,
+    )
+    manifest = Manifest(resources=[jobs_view(inner), config_api_key_view(key_inner)])
+    return create_app(manifest, dependency_builder=builder)
+
+
+async def test_a_client_cannot_enqueue_a_kind_the_app_did_not_open(jobs) -> None:
+    """A declared-but-internal kind stays unreachable from the wire (#205)."""
+    maker, _inner = jobs
+    app = _view_app(jobs_resource(session_factory=maker))
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+        response = await client.post(
+            "/jobs",
+            json={"job_details": {"kind": "LogJobDetails", "message": "x"}},
+            headers=_auth(ALICE_KEY),
+        )
+        assert response.status_code == 403
+        listed = await client.get("/jobs", headers=_auth(ADMIN_KEY))
+        assert listed.json()["items"] == []
+
+
+async def test_an_internal_producer_may_enqueue_any_allowlisted_or_not(jobs) -> None:
+    """The runner enqueues without a principal, so the client allowlist does not bind it."""
+    maker, _inner = jobs
+    runner = JobRunner(jobs_resource(session_factory=maker), config=_config(), enabled=False)
+    row = await runner.enqueue(LogJobDetails(message="internal"))
+    assert row is not None
 
 
 async def test_the_creator_field_is_stamped_and_not_client_writable(jobs_client):

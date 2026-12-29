@@ -39,6 +39,12 @@ runner-managed fields (`claimed_by`, `claimed_at`, `attempts`) hidden and
 `CANCELLED`). A `USER` may enqueue, read, and cancel **its own** jobs (the
 `Owner` policy scopes on `creator_id`); an `ADMIN` sees everything.
 
+Only `EchoJobDetails` is on the app's `enqueueable_kinds`, so it is the only
+kind a client may name in a `POST` body: a stored job body is a class the
+runner instantiates, and `SlowJobDetails` / `BoomJobDetails` exist for the
+scheduled task and the recovery tests. Adding a kind there is a deliberate
+decision to run it on a stranger's request.
+
 ## Run it
 
 ```bash
