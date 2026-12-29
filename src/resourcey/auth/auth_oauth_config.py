@@ -22,7 +22,7 @@ This module is part of ``resourcey.auth``; it imports only lower framework layer
 
 from __future__ import annotations
 
-from pydantic import BaseModel, Field, SecretStr
+from pydantic import BaseModel, Field, SecretStr, model_validator
 
 from resourcey.config.config_base import BaseConfig
 
@@ -36,7 +36,9 @@ class OAuthClientConfig(BaseModel):
 
     ``issuer`` selects the row for a presented token and is validated against
     it. ``jwks_uri`` ``None`` disables inbound verification (a pure outbound /
-    flow client), and ``audience`` ``None`` skips the ``aud`` check.
+    flow client). ``audience`` is **required** for a verifying client: without
+    it a token minted by the same issuer for a *different* application would be
+    accepted, so a missing audience is a configuration error, not a wildcard.
     ``client_secret`` is ``None`` for a public client (PKCE).
     """
 
@@ -56,6 +58,23 @@ class OAuthClientConfig(BaseModel):
     roles: list[str] = Field(default_factory=list)
     refresh_rotates_token: bool = False
     refresh_is_single_use: bool = False
+
+    @model_validator(mode="after")
+    def _audience_is_required_to_verify(self) -> OAuthClientConfig:
+        """A verifying client must name the audience it accepts.
+
+        ``aud`` binds a token to the application it was issued for; skipping the
+        check accepts any token from the issuer, including one minted for a
+        sibling app or a console session.
+        """
+        if self.jwks_uri is None:
+            return self
+        if self.audience is None or not self.audience.strip():
+            raise ValueError(
+                f"OAuth client {self.id!r} has a jwks_uri but no audience: "
+                "set the audience this client's tokens carry"
+            )
+        return self
 
 
 class IdpConfig(BaseConfig):

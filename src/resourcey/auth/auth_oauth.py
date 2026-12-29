@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import logging
 import time
 from base64 import urlsafe_b64decode
 from collections.abc import Awaitable, Callable, Iterable, Mapping
@@ -53,6 +54,8 @@ from resourcey.auth.auth_principal import (
     resolve_auth_result,
 )
 from resourcey.auth.auth_role import roles_from_credential
+
+logger = logging.getLogger(__name__)
 
 # The default challenge realm, so a 401 names the scheme.
 OAUTH_CHALLENGE = "Bearer"
@@ -315,8 +318,13 @@ def _claims_valid(claims: dict[str, Any], client: Any) -> bool:
     if issuer:
         kwargs["iss"] = {"essential": True, "value": issuer}
     audience = getattr(client, "audience", None)
-    if audience:
-        kwargs["aud"] = {"essential": True, "value": audience}
+    if not audience:
+        # Fail closed even for a row inserted straight into the database: an
+        # omitted ``aud`` check accepts a token minted for any other app of the
+        # same issuer. The config model rejects this case at startup.
+        logger.warning("OAuth client %r has no audience; refusing its tokens", client.id)
+        return False
+    kwargs["aud"] = {"essential": True, "value": audience}
     try:
         jwt.JWTClaimsRegistry(now=now, **kwargs).validate(claims)
     except (JoseError, ValueError, TypeError):

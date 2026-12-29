@@ -33,6 +33,7 @@ import json
 import time
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 from urllib.parse import unquote_plus
 from uuid import UUID
@@ -43,7 +44,7 @@ from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from joserfc import jwt
 from joserfc.jwk import RSAKey
-from pydantic import SecretStr
+from pydantic import SecretStr, ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 from starlette.requests import Request
@@ -51,7 +52,7 @@ from starlette.requests import Request
 from resourcey.auth.auth_api_key import ApiKeyAuthenticator
 from resourcey.auth.auth_api_key_resource import config_api_key_resource
 from resourcey.auth.auth_config import ApiKeyConfig, ApiKeysConfig, SessionCookieConfig
-from resourcey.auth.auth_oauth import OAuthAuthenticator
+from resourcey.auth.auth_oauth import OAuthAuthenticator, _claims_valid
 from resourcey.auth.auth_oauth_client import (
     ExternalIdentityBase,
     OAuthBase,
@@ -311,6 +312,31 @@ async def _authenticator(
         user_resource=user_resource,
         http_get=fake_get,
     )
+
+
+def _claims_for(aud: str) -> dict[str, Any]:
+    now = int(time.time())
+    return {"iss": ISSUER, "sub": "ext-123", "aud": aud, "exp": now + 3600, "iat": now}
+
+
+def test_a_verifying_client_without_an_audience_is_a_config_error() -> None:
+    """An omitted ``aud`` check accepts a token minted for any sibling app."""
+    with pytest.raises(ValidationError, match="audience"):
+        _client_config(audience=None)
+
+
+def test_a_flow_only_client_may_omit_the_audience() -> None:
+    """No ``jwks_uri`` means no inbound verification, so there is no ``aud`` to check."""
+    client = _client_config(audience=None, jwks_uri=None)
+    assert client.audience is None
+
+
+def test_a_client_row_without_an_audience_is_refused_at_runtime() -> None:
+    """Defence in depth: a row inserted straight into the DB fails closed."""
+    client = SimpleNamespace(id="c1", issuer=ISSUER, audience=None)
+    assert _claims_valid(_claims_for(AUDIENCE), client) is False
+    checked = SimpleNamespace(id="c1", issuer=ISSUER, audience=AUDIENCE)
+    assert _claims_valid(_claims_for(AUDIENCE), checked) is True
 
 
 async def test_oauth_absent_is_not_invalid(

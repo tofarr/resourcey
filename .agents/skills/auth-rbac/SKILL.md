@@ -119,6 +119,12 @@ The JWKS fetch is cached (`jwks_cache_ttl`) and optionally host-allowlisted
 (`allowed_hosts`), because `jwks_uri` from a row is an SSRF vector and
 `authenticate` runs per request.
 
+`audience` is **mandatory** on a verifying client (`jwks_uri` set): `aud` is what
+binds a token to *this* application, so omitting the check accepts a token the
+same issuer minted for a sibling app. The config model rejects a missing
+audience at startup, and a client row without one is refused at runtime
+(fail-closed). A flow-only client (`jwks_uri` unset) may omit it.
+
 Supporting modules: `auth_oauth_config.py` (`OAuthClientConfig`, `IdpConfig` —
 the *verification* fields are `issuer` / `jwks_uri` / `audience` / `algorithms`;
 the *flow* fields are `auth_url` / `token_url` / `refresh_url` /
