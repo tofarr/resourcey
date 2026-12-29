@@ -151,13 +151,20 @@ def _get_checked_concrete_subclasses(cls: type) -> dict[str, type]:
                 f"{existing.__module__}.{existing.__name__} : "
                 f"{sub.__module__}.{sub.__name__}"
             )
-        if "<locals>" in sub.__qualname__:
-            raise ValueError(
-                f"Local classes not supported! {sub.__module__}.{sub.__name__} "
-                f"/ {cls.__module__}.{cls.__name__} "
-                "(Since they may not exist at deserialization time)"
-            )
         result[sub.__name__] = sub
+    local = [sub for sub in result.values() if "<locals>" in sub.__qualname__]
+    if result and len(local) == len(result):
+        # Every kind is defined inside a function, so nothing here can be rebuilt
+        # from a dump once that scope is gone: refuse the hierarchy. A *single*
+        # local class among module-level ones is only a limitation of that class,
+        # and refusing the whole map for it would break every other kind for as
+        # long as it is alive (one test helper defined in a function did exactly
+        # that).
+        raise ValueError(
+            f"Local classes not supported! {local[0].__module__}.{local[0].__name__} "
+            f"/ {cls.__module__}.{cls.__name__} "
+            "(Since they may not exist at deserialization time)"
+        )
     _checked_cache[cls] = (_subclass_generation, result)
     return result
 
