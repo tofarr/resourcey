@@ -70,9 +70,10 @@ Three mediums:
 `FileStoreConfig` (a `BaseConfig`) selects the medium with no code change
 through a `LazyField`: `APP_MEDIUM_CLASS` names a `FileStore` subclass, and its
 own fields then parse under the `APP_MEDIUM_` prefix. Unset selects
-`LocalFileStore`. `APP_DOWNLOAD_URL_TTL_SECONDS` (default 15 min) and
-`APP_MAX_SIZE` are the limits; there is no upload TTL, because `create` is a
-direct upload. The `*_seconds` spelling keeps the value env-parseable;
+`LocalFileStore`. `APP_DOWNLOAD_URL_TTL_SECONDS` (default 15 min),
+`APP_MAX_SIZE` and `APP_INLINE_CONTENT_TYPES` (the types a browser may render in
+place) are the limits; there is no upload TTL, because `create` is a direct
+upload. The `*_seconds` spelling keeps the value env-parseable;
 `download_url_ttl` exposes a `timedelta`.
 
 ## `FileResource` / `FileService`
@@ -131,6 +132,14 @@ It mounts the standard surface plus:
   `/_files/{key}` would buy nothing — the request never leaves the process).
   Both `download` and `content` gate on the resource's own `read` first, so a
   missing / forbidden file is a `404` before any capability is minted.
+  The bytes are served **inertly**: `Content-Disposition: inline` only for a
+  type on `APP_INLINE_CONTENT_TYPES` (images, PDF, plain text), `attachment`
+  for everything else, plus `X-Content-Type-Options: nosniff` and a sandboxing
+  CSP. The content type is chosen by the uploading client, so serving an
+  uploaded `text/html` or `image/svg+xml` inline from the API's own origin would
+  be stored XSS. The S3 redirect carries the same decision as a signed
+  `ResponseContentDisposition` override, because S3 serves the object's own
+  metadata.
 * `GET /_files/{key}?token=...` — the framework-signed transfer endpoint,
   mounted only for a `SignedFileStore` medium.
 

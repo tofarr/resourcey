@@ -7,7 +7,11 @@ publishing is the independent ``RedisTrigger`` seam.
 
 The socket is an **authorization boundary**, not a dumb pipe:
 
-* the handshake is authenticated with the *same* ``Authenticator`` seam as REST;
+* the handshake is authenticated with the *same* ``Authenticator`` seam as REST.
+  A builder that carries none is refused at mount time unless the app opts in
+  with ``allow_anonymous=True``: with no authenticator every subscriber is
+  anonymous, and with the default resolver that means every row of every
+  exposed resource is pushed to anyone who can reach the socket;
 * a ``subscribe`` message names a resource and an optional filter; the
   subscription is validated against the resource's **exposed actions** and the
   filter is parsed with the framework's own ``<field>__<op>`` vocabulary;
@@ -43,7 +47,7 @@ from pydantic import BaseModel, TypeAdapter, ValidationError
 from starlette.requests import HTTPConnection
 
 from resourcey.auth.auth_policy import AllowAllResolver, Policy, PolicyResolver
-from resourcey.core.errors import InvalidInputError
+from resourcey.core.errors import InvalidInputError, ResourceyConfigError
 from resourcey.core.manifest import Manifest
 from resourcey.core.resource import Resource
 from resourcey.core.service import Action, normalize_actions
@@ -178,6 +182,7 @@ def add_realtime(
     dependency_builder: DependencyBuilder | None = None,
     config: RealtimeConfig | None = None,
     path: str = DEFAULT_REALTIME_PATH,
+    allow_anonymous: bool = False,
 ) -> APIRouter:
     """Mount the realtime subscription socket.
 
@@ -185,8 +190,15 @@ def add_realtime(
     ``RedisTrigger`` forwards to, and must already be entered (e.g. via
     ``Manifest(managers=[channel])``). ``dependency_builder`` supplies the
     ``Authenticator`` / ``PolicyResolver`` the socket reuses.
+
+    The socket fails closed at mount time: a builder with no ``authenticator``
+    is a configuration error unless ``allow_anonymous=True`` is passed
+    explicitly (every subscriber is then anonymous, subject to the builder's
+    resolver), and a builder with no ``policy_resolver`` is always an error,
+    because every authenticated principal would otherwise see every row.
     """
     builder = dependency_builder if dependency_builder is not None else OpenDependencyBuilder()
+    _validate_builder(builder, allow_anonymous)
     resolved_config = config if config is not None else RealtimeConfig.get_instance()
     hub = RealtimeHub(
         manifest,
@@ -209,6 +221,29 @@ def add_realtime(
     router.add_api_websocket_route(path, handler, name="realtime")
     app_or_router.include_router(router)
     return router
+
+
+def _validate_builder(builder: DependencyBuilder, allow_anonymous: bool) -> None:
+    """Refuse a builder that would make the socket a public feed.
+
+    No authenticator means every subscriber is anonymous; combined with a
+    permissive resolver that is every row of every exposed resource. That is a
+    legitimate demo posture, so it is opt-in rather than the silent default.
+    """
+    authenticator = getattr(builder, "authenticator", None)
+    if authenticator is None:
+        if allow_anonymous:
+            return
+        raise ResourceyConfigError(
+            "add_realtime needs a dependency_builder with an authenticator: without one "
+            "every subscriber is anonymous and receives whatever the policy resolver "
+            "allows. Pass allow_anonymous=True to mount such a socket deliberately."
+        )
+    if getattr(builder, "policy_resolver", None) is None:
+        raise ResourceyConfigError(
+            "add_realtime needs a dependency_builder with a policy_resolver: an "
+            "authenticated builder without one would admit every principal to every row."
+        )
 
 
 async def _serve_connection(websocket: WebSocket, hub: RealtimeHub, principal: Any | None) -> None:

@@ -212,7 +212,7 @@ and the WebSocket wire.
 
 ```python
 add_realtime(app, manifest, *, channel, dependency_builder=None,
-             config=None, path="/ws")
+             config=None, path="/ws", allow_anonymous=False)
 ```
 
 Mounted **after** `create_app` (a subscription socket is not one of the eight
@@ -220,8 +220,12 @@ standard actions). The socket is an **authorization boundary, not a dumb pipe**,
 and reuses REST's own seams:
 
 * The handshake is authenticated with the **same** `Authenticator` the passed
-  `dependency_builder` carries (default `OpenDependencyBuilder`, which
-  authenticates nobody).
+  `dependency_builder` carries. The socket **fails closed at mount time**: a
+  builder with no `authenticator` raises `ResourceyConfigError` unless
+  `allow_anonymous=True` is passed explicitly, and a builder with no
+  `policy_resolver` always raises (every authenticated principal would
+  otherwise see every row). The no-auth demo posture is one greppable argument,
+  not the silent default.
 * A `subscribe` message names a resource and is validated against its **exposed
   actions** — a client cannot subscribe to a resource it cannot `read` over
   REST — with an optional filter parsed through the identical `<field>__<op>`
