@@ -168,7 +168,9 @@ asyncio.run(main())
 
 This example runs with the framework's default, no-authentication
 `OpenDependencyBuilder` — zero setup, any client can subscribe to anything any
-REST caller could read. That is not a separate, weaker mechanism than REST's
+REST caller could read. Because that is a public feed, `add_realtime` refuses
+it unless the caller passes `allow_anonymous=True`; this example does so
+explicitly. That is not a separate, weaker mechanism than REST's
 authorization: `add_realtime`'s `dependency_builder=` is the **same** seam
 `create_app` takes, so composing this example with `03_api_key_auth`'s
 `AuthorizedDependencyBuilder` (or `04_simple_roles` / `05_full_rbac`'s

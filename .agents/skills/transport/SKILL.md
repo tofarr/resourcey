@@ -179,6 +179,12 @@ rather than the framework envelope — that is deliberate (it is the standard
 `WWW-Authenticate` path), but tests should assert on the status and header, not
 on `error.code`.
 
+`conflict` (from `IntegrityError`), `internal_error` and `unsupported_filter`
+return a **fixed** message and log the detail (`logging.getLogger(__name__)`):
+a driver exception names tables, columns and constraints, a `ServiceError` can
+carry hosts or credentials, and an unsupported-filter message enumerates the
+resource's queryable fields. Assert on `error.code`, not on that text.
+
 ## Cache headers
 
 The exposed resource's strategy is read once and passed to every route builder.

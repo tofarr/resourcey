@@ -10,6 +10,7 @@ models, the error envelope, and optional CORS. The manifest is
 
 from __future__ import annotations
 
+import logging
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -24,7 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from resourcey.core.dto import DtoField
-from resourcey.core.errors import InvalidInputError
+from resourcey.core.errors import InvalidInputError, UnsupportedFilterError
 from resourcey.core.manifest import Manifest
 from resourcey.core.resource import Resource
 from resourcey.core.service import Action, NotFoundError, ServiceError, Update
@@ -823,6 +824,10 @@ def _error_app() -> FastAPI:
     async def _conflict() -> None:
         raise IntegrityError("stmt", {}, Exception("duplicate"))
 
+    @app.get("/unsupported-filter")
+    async def _unsupported_filter() -> None:
+        raise UnsupportedFilterError("Attribute 'secret' is not a queryable field; known: id, name")
+
     @app.get("/validate")
     async def _validate(count: int) -> dict[str, int]:
         return {"count": count}
@@ -844,16 +849,43 @@ async def test_not_found_error_envelope(error_client: AsyncClient):
     assert response.json()["error"]["code"] == "not_found"
 
 
-async def test_service_error_envelope(error_client: AsyncClient):
-    response = await error_client.get("/service-error")
+async def test_service_error_envelope(error_client: AsyncClient, caplog):
+    with caplog.at_level(logging.ERROR):
+        response = await error_client.get("/service-error")
     assert response.status_code == 500
-    assert response.json()["error"] == {"code": "internal_error", "message": "boom"}
+    assert response.json()["error"] == {
+        "code": "internal_error",
+        "message": "Internal server error.",
+    }
+    # The detail is for the operator's log, not the client.
+    assert "boom" in caplog.text
+    assert "boom" not in response.text
 
 
-async def test_integrity_error_envelope(error_client: AsyncClient):
-    response = await error_client.get("/conflict")
+async def test_integrity_error_envelope(error_client: AsyncClient, caplog):
+    with caplog.at_level(logging.WARNING):
+        response = await error_client.get("/conflict")
     assert response.status_code == 409
-    assert response.json()["error"]["code"] == "conflict"
+    assert response.json()["error"] == {
+        "code": "conflict",
+        "message": "The request conflicts with existing data.",
+    }
+    # Driver text (constraint / table / column names) stays in the log.
+    assert "duplicate" in caplog.text
+    assert "duplicate" not in response.text
+
+
+async def test_unsupported_filter_envelope(error_client: AsyncClient, caplog):
+    with caplog.at_level(logging.INFO):
+        response = await error_client.get("/unsupported-filter")
+    assert response.status_code == 501
+    assert response.json()["error"] == {
+        "code": "unsupported_filter",
+        "message": "This filter is not supported by this resource.",
+    }
+    # The queryable-field list is schema detail; keep it out of the response.
+    assert "secret" in caplog.text
+    assert "secret" not in response.text
 
 
 async def test_pydantic_validation_keeps_422(error_client: AsyncClient):

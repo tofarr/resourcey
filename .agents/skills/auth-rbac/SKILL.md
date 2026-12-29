@@ -140,6 +140,11 @@ refresh, BFF posture, state + PKCE in a short-TTL JWE cookie, session `exp`
 clamped to the IdP token's), and `auth_oauth_setup.py` (`configure_oauth(...)`,
 which builds the whole set in one call).
 
+The cookie's flags are validated where they are declared: `SameSite=None`
+without `Secure` and a `__Host-` / `__Secure-` name that breaks its prefix
+contract are config errors, because the browser would otherwise drop the
+cookie silently (a login loop with no error).
+
 `refresh_url` (the provider's token endpoint) is unrelated to
 `CookieAuthenticator.refresh_after` (the framework's own early-refresh margin
 *before* `exp`). `exp` itself is enforced by `CookieAuthenticator`, and
