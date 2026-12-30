@@ -185,18 +185,21 @@ class TestDiscriminatedUnionSerialization:
             adapter.validate_python({"meow_volume": 1})
 
     def test_a_local_subclass_does_not_break_other_kinds(self):
-        """One local subclass is addressable; it is not a global outage.
+        """A local subclass stays out of the registry without poisoning the rest.
 
-        The registry is process-wide, so raising for it refused every other kind
-        in the hierarchy for as long as it stayed alive -- one test helper defined
-        in a function broke unrelated deserialization in CI.
+        A function-scoped class cannot be named on the wire: it may be gone by
+        the time a payload is deserialized, so it is not a kind (see
+        ``test_kinds_excludes_local_classes``). It must not, however, make every
+        *other* kind in the hierarchy unresolvable -- one test helper defined in
+        a function used to break unrelated deserialization in CI.
         """
 
         class LocalMixed(Mixed):
             y: int = 0
 
         clear_subclass_cache()
-        assert Mixed.resolve_kind("LocalMixed") is LocalMixed
+        with pytest.raises(ValueError, match="Unknown kind 'LocalMixed'"):
+            Mixed.resolve_kind("LocalMixed")
         assert Mixed.resolve_kind("MixedImpl") is MixedImpl
         adapter: TypeAdapter[Mixed] = TypeAdapter(Mixed)
         assert isinstance(adapter.validate_python({"kind": "MixedImpl", "x": 1}), MixedImpl)
