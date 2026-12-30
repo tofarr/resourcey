@@ -180,7 +180,7 @@ Built-ins:
 | `AllowAll` | everything, every row |
 | `DenyAll` | nothing |
 | `ReadOnly` | read / search / count / batch_read |
-| `Owner(owner_field="user_id")` | own rows for read-like and by-id writes; `AllFilter` for **create** (a new row has no owner yet — the resource stamps it); `NoMatchFilter` for an anonymous caller |
+| `Owner(owner_field="user_id")` | own rows for read-like and by-id writes; `AllFilter` for **create** (a new row has no owner yet — the resource stamps it, and an owner-named field is not client-writable by default); `NoMatchFilter` for an anonymous caller |
 | `GroupMember(...)` | outcome selected by the principal's group membership; the resolver pre-binds `group_ids`; unbound / empty is fail-closed |
 | `Acl(ids=...)` | `AttrFilter(id_field, InFilter(values=...))` — one `IN` predicate |
 

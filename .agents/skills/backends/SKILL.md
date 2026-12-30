@@ -40,6 +40,10 @@ from create with no default. A nullable column with no default gets
 `default_for_create=None`. A column may override the inference by placing a
 `DtoField` in its `info` under `DTO_FIELD_INFO_KEY`.
 
+An owner-named column (`user_id`, `author_id`, `owner_id`) is kept out of both
+the create and update requests, so a request body cannot choose it. An explicit
+`DtoField` opts back in (e.g. `in_update_request=True` for reassignment).
+
 **Plain columns only.** A FK column is a plain scalar field; `relationship()`s
 are not projected (a known limitation — nested projection is its own future
 issue). A column typed with `ModelType` keeps the bound model as the field's
