@@ -116,9 +116,13 @@ missing / disabled local user is rejected: **the local user store stays
 authoritative over the IdP**. A client row's own `roles` are unioned onto the
 principal's.
 
-The JWKS fetch is cached (`jwks_cache_ttl`) and optionally host-allowlisted
+The JWKS fetch is cached (`jwks_cache_ttl`) and host-allowlisted
 (`allowed_hosts`), because `jwks_uri` from a row is an SSRF vector and
-`authenticate` runs per request.
+`authenticate` runs per request. The allowlist is **closed by default**: unset,
+it is the set of hosts the config-rung clients name, so a `jwks_uri` written to
+the `oauth_clients` table is fetched only if its host is listed in
+`APP_OAUTH_JWKS_ALLOWED_HOSTS`. `ANY_JWKS_HOST` (`"*"`) is the explicit dev-only
+opt-out.
 
 Supporting modules: `auth_oauth_config.py` (`OAuthClientConfig`, `IdpConfig` —
 the *verification* fields are `issuer` / `jwks_uri` / `audience` / `algorithms`;

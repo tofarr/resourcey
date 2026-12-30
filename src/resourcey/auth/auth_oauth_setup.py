@@ -192,6 +192,7 @@ def configure_oauth(
         identity_resource=identity,
         user_resource=user_resource,
         http_get=http_get,
+        allowed_hosts=resolved_config.jwks_allowed_hosts,
     )
     return OAuthSetup(
         config=resolved_config,

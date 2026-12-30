@@ -19,8 +19,10 @@ Verification contract:
   for a **missing or disabled local user** is rejected. A first-seen ``(iss,
   sub)`` is **fail-closed**.
 
-The ``jwks_uri`` from a row is an SSRF vector and the fetch is **cached**; an
-optional host allowlist bounds it further.
+The ``jwks_uri`` from a row is an SSRF vector and the fetch is **cached**: the
+server issues that request, and whoever writes the row steers where it points.
+The host allowlist is therefore **closed** by default — only the hosts the
+operator declared through config are fetched, unless a deployment opts out.
 
 This module is part of ``resourcey.auth``; it imports only lower framework layers.
 """
@@ -62,6 +64,10 @@ OAUTH_CHALLENGE = "Bearer"
 DEFAULT_ROLES_CLAIM = "roles"
 DEFAULT_SCOPE_CLAIMS: tuple[str, ...] = ("scope", "scp")
 
+# The explicit opt-out from the JWKS host allowlist: fetch from any host a client
+# row names. Only for a dev box whose rows are entirely operator-written.
+ANY_JWKS_HOST = "*"
+
 # The JWT claims always dropped from ``Principal.claims``: ``sub`` is surfaced on
 # ``external_id``, the scope / roles claims on ``scopes`` / ``roles`` — all
 # decision inputs or the identity itself, not provenance.
@@ -89,6 +95,9 @@ class OAuthAuthenticator(Authenticator):
     identity_resource: Any = None
     user_resource: Any = None
     jwks_cache_ttl: timedelta | None = timedelta(seconds=300)
+    # Hosts a ``jwks_uri`` may name. Empty by default: the URI comes from a row,
+    # and fetching it is a server-side request the caller partially steers.
+    # ``ANY_JWKS_HOST`` is the explicit "trust every row" opt-out (dev only).
     allowed_hosts: list[str] | None = None
     roles_claim: str = DEFAULT_ROLES_CLAIM
     scope_claims: tuple[str, ...] = DEFAULT_SCOPE_CLAIMS
@@ -198,10 +207,16 @@ class OAuthAuthenticator(Authenticator):
         return keyset
 
     def _host_allowed(self, url: str) -> bool:
-        if self.allowed_hosts is None:
+        """Whether ``url``'s host may be fetched; no allowlist means no host.
+
+        A ``jwks_uri`` is attacker-influenced whenever a row's writer is not the
+        operator, so an unset allowlist must not mean "anywhere": an unfetched
+        JWKS fails the token closed, which is the safe default.
+        """
+        if self.allowed_hosts and ANY_JWKS_HOST in self.allowed_hosts:
             return True
         host = urlparse(url).hostname
-        return host is not None and host in self.allowed_hosts
+        return host is not None and host in (self.allowed_hosts or ())
 
     # ------------------------------------------------------------------
     # Claims -> principal
