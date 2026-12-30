@@ -29,7 +29,8 @@ import re
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Mapping, MutableMapping, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
+from enum import Enum
 from typing import Any, cast
 from uuid import UUID
 
@@ -71,9 +72,31 @@ def _encode(value: Any) -> Any:
     """
     if isinstance(value, UUID):
         return str(value)
+    if isinstance(value, Enum):
+        return _encode(value.value)
     if isinstance(value, datetime) and value.tzinfo is not None:
         return value.astimezone(UTC)
     return value
+
+
+# The value shapes a leaf may carry. Anything else — a mapping above all — would
+# be read by Mongo as an *operator document*, so ``{"$ne": None}`` or
+# ``{"$regex": ".*"}`` supplied as a value would rewrite the predicate.
+_SCALAR_TYPES: tuple[type, ...] = (str, bytes, bool, int, float, UUID, datetime, date, Enum)
+
+
+def _check_scalar(field: str, value: Any) -> None:
+    """Refuse a leaf value that Mongo would interpret as a query operator.
+
+    The driver treats a document where a scalar is expected as an operator
+    expression, so passing one through would let the value's producer choose the
+    comparison. Only a scalar (or ``None``) is a value.
+    """
+    if value is None or isinstance(value, _SCALAR_TYPES):
+        return
+    raise UnsupportedFilterError(
+        f"Filter value for {field!r} is a {type(value).__name__}; only scalar values are allowed"
+    )
 
 
 def _escaped(value: Any) -> str:
@@ -99,33 +122,42 @@ def _negated_of(positive: ValueHandler) -> ValueHandler:
 
 
 def _eq_positive(field: str, value: Any) -> Query:
+    _check_scalar(field, value)
     return {field: _encode(value)}
 
 
 def _gt_positive(field: str, value: Any) -> Query:
+    _check_scalar(field, value)
     return {field: {"$gt": _encode(value)}}
 
 
 def _ge_positive(field: str, value: Any) -> Query:
+    _check_scalar(field, value)
     return {field: {"$gte": _encode(value)}}
 
 
 def _lt_positive(field: str, value: Any) -> Query:
+    _check_scalar(field, value)
     return {field: {"$lt": _encode(value)}}
 
 
 def _le_positive(field: str, value: Any) -> Query:
+    _check_scalar(field, value)
     return {field: {"$lte": _encode(value)}}
 
 
 def _contains_positive(field: str, value: Any) -> Query:
+    _check_scalar(field, value)
     return {field: {"$regex": _escaped(value), "$options": "i"}}
 
 
 def _in_positive(field: str, value: Any) -> Query:
     # An empty set matches nothing (fail-closed); ``$in: []`` already matches no
     # document, which is exactly the deny we want.
-    return {field: {"$in": [_encode(item) for item in value]}}
+    items = list(value) if isinstance(value, (list, tuple, set, frozenset)) else [value]
+    for item in items:
+        _check_scalar(field, item)
+    return {field: {"$in": [_encode(item) for item in items]}}
 
 
 @dataclass(frozen=True)
