@@ -45,6 +45,15 @@ class SoloImpl(SoloBase):
     val: int = 1
 
 
+# A hierarchy with one module-level kind, so a local subclass can be added to it
+class Mixed(DiscriminatedUnionMixin, ABC):
+    pass
+
+
+class MixedImpl(Mixed):
+    x: int = 0
+
+
 # Abstract base with no subclasses (for error tests)
 class EmptyBase(DiscriminatedUnionMixin, ABC):
     pass
@@ -174,6 +183,23 @@ class TestDiscriminatedUnionSerialization:
         adapter: TypeAdapter[Animal] = TypeAdapter(Animal)
         with pytest.raises(ValueError):
             adapter.validate_python({"meow_volume": 1})
+
+    def test_a_local_subclass_does_not_break_other_kinds(self):
+        """One local subclass is addressable; it is not a global outage.
+
+        The registry is process-wide, so raising for it refused every other kind
+        in the hierarchy for as long as it stayed alive -- one test helper defined
+        in a function broke unrelated deserialization in CI.
+        """
+
+        class LocalMixed(Mixed):
+            y: int = 0
+
+        clear_subclass_cache()
+        assert Mixed.resolve_kind("LocalMixed") is LocalMixed
+        assert Mixed.resolve_kind("MixedImpl") is MixedImpl
+        adapter: TypeAdapter[Mixed] = TypeAdapter(Mixed)
+        assert isinstance(adapter.validate_python({"kind": "MixedImpl", "x": 1}), MixedImpl)
 
     def test_unknown_kind_raises(self):
         with pytest.raises(ValueError, match="Unknown kind"):
