@@ -20,7 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from resourcey.auth.auth_authorized_dependency import AuthorizedDependencyBuilder, Posture
-from resourcey.auth.auth_policy import AllowAll, PolicyResolver
+from resourcey.auth.auth_policy import AllowAll, AllowAllResolver, PolicyResolver
 from resourcey.auth.auth_principal import Authenticator
 from resourcey.config.config_base import _reset_config_prefix
 from resourcey.core.dto import DtoField
@@ -871,6 +871,7 @@ async def test_an_allowing_policy_permits_a_batch_edit():
 
     builder = AuthorizedDependencyBuilder(
         authenticator=_StubAuthenticator(),
+        policy_resolver=AllowAllResolver(),
         posture=Posture.OPTIONAL,
     )
     manifest: Manifest = Manifest(resources=[threads])

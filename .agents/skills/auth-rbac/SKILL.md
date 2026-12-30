@@ -189,8 +189,9 @@ The built-in reductions use the unparameterized `AllFilter()` /
 is a distinct class the SQL / Mongo registries do not know.
 
 `PolicyResolver` (a `DiscriminatedUnionMixin`) declares
-`async resolve(resource, principal) -> list[Policy]`, with `AllowAllResolver`
-(the default — a valid credential grants full access) and `DenyAllResolver`.
+`async resolve(resource, principal) -> list[Policy]`, with `DenyAllResolver`
+(the builder's default — an app that states no policy grants nothing) and
+`AllowAllResolver` (an explicit "any valid credential may do anything").
 
 `Policy.scopes_to_caller` (a `ClassVar`, default `True` = safe) marks whether a
 policy's reduction depends on *who* is asking. `AllowAll` / `DenyAll` /
@@ -260,7 +261,7 @@ Composes the two seams plus a third knob:
 ```python
 AuthorizedDependencyBuilder(
     authenticator=ApiKeyAuthenticator(key_resource=...),  # default: fail-closed
-    policy_resolver=RolePolicyResolver(...),  # default: AllowAllResolver
+    policy_resolver=RolePolicyResolver(...),  # default: DenyAllResolver
     posture=Posture.REQUIRED,  # or Posture.OPTIONAL
 )
 ```
