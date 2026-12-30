@@ -14,8 +14,10 @@ It **composes two independent, pluggable seams**:
   misconfigured app never opens silently.
 * ``policy_resolver`` — a
   :class:`~resourcey.auth.auth_policy.PolicyResolver` turning the authenticated
-  principal into the policies for the resource. The default is
-  :class:`~resourcey.auth.auth_policy.AllowAllResolver`.
+  principal into the policies for the resource. The default is a **fail-closed**
+  :class:`~resourcey.auth.auth_policy.DenyAllResolver`, so an app that forgets to
+  state its policy grants nothing rather than everything; an app that wants the
+  permissive posture asks for ``AllowAllResolver`` explicitly.
 
 The **requirement** is the third knob: ``posture=Posture.OPTIONAL`` lets an
 absent credential through as anonymous; the default ``Posture.REQUIRED`` rejects
@@ -36,7 +38,7 @@ from fastapi import Depends, Request
 
 from resourcey.auth.auth_api_key import ApiKeyAuthenticator
 from resourcey.auth.auth_authorized_service import AuthorizedService
-from resourcey.auth.auth_policy import AllowAllResolver, PolicyResolver
+from resourcey.auth.auth_policy import DenyAllResolver, PolicyResolver
 from resourcey.auth.auth_principal import (
     PRINCIPAL_CTX_KEY,
     Authenticator,
@@ -66,7 +68,7 @@ class AuthorizedDependencyBuilder(DependencyBuilder):
     """Authenticate, resolve a policy set, then enforce it on every resource's service."""
 
     authenticator: Authenticator = ApiKeyAuthenticator()
-    policy_resolver: PolicyResolver = AllowAllResolver()
+    policy_resolver: PolicyResolver = DenyAllResolver()
     posture: Posture = Posture.REQUIRED
 
     def with_posture(self, posture: Posture) -> AuthorizedDependencyBuilder:

@@ -11,9 +11,9 @@ authentication. No mocks. Covered:
   ``AllowAll``, ``DenyAll`` and ``ReadOnly``;
 * that ``AuthorizedService`` enters its inner, does not double-close an inner it
   was handed already entered, and delegates ``serialization_context``;
-* ``AuthorizedDependencyBuilder`` composing authentication, its default
-  ``AllowAll`` posture matching #118, and the auth check running before the
-  target resource's storage is opened.
+* ``AuthorizedDependencyBuilder`` composing authentication, its fail-closed
+  default policy, and the auth check running before the target resource's
+  storage is opened.
 """
 
 from __future__ import annotations
@@ -688,6 +688,13 @@ async def test_default_builder_posture_matches_api_key_full_access(authz_app):
         item_id = created.json()["id"]
         assert (await client.get(f"/items/{item_id}", headers=headers)).status_code == 200
         assert (await client.get("/items", headers=headers)).status_code == 200
+
+
+async def test_the_builder_is_fail_closed_by_default():
+    """An app that states no policy grants nothing rather than everything."""
+    builder = AuthorizedDependencyBuilder(authenticator=ApiKeyAuthenticator())
+    resource = _RecordingList([Widget(id=1, label="a")], path="items")
+    assert await builder.policy_resolver.resolve(resource, None) == []
 
 
 async def test_auth_check_runs_before_target_storage_with_an_invalid_key():

@@ -288,7 +288,10 @@ class PolicyResolver(DiscriminatedUnionMixin, ABC):
 
 
 class AllowAllResolver(PolicyResolver):
-    """Grants every caller full access (``AllowAll``) — the default.
+    """Grants every caller full access (``AllowAll``).
+
+    Not the default: an ``AuthorizedDependencyBuilder`` starts fail-closed, so an
+    app asks for this posture explicitly.
 
     An anonymous caller still gets ``AllowAll`` here; whether anonymous access is
     *reached* is the dependency's decision (strict vs lenient), not the

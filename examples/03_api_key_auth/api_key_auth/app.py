@@ -14,7 +14,8 @@ The security posture is the fourth piece: ``create_app``'s
 :class:`~resourcey.auth.auth_authorized_dependency.AuthorizedDependencyBuilder`
 that authenticates with an
 :class:`~resourcey.auth.auth_api_key.ApiKeyAuthenticator` and then grants the
-authenticated principal full access (the default ``AllowAllResolver``). The key
+authenticated principal full access (an explicit ``AllowAllResolver``; the
+builder's default is fail-closed). The key
 check is composed in front of every resource's service dependency.
 
 Run with::
@@ -55,6 +56,7 @@ from resourcey.auth.auth_api_key import ApiKeyAuthenticator
 from resourcey.auth.auth_api_key_resource import config_api_key_resource, config_api_key_view
 from resourcey.auth.auth_authorized_dependency import AuthorizedDependencyBuilder
 from resourcey.auth.auth_config import ApiKeysConfig
+from resourcey.auth.auth_policy import AllowAllResolver
 from resourcey.auth.auth_me_routes import register_me_routes
 from resourcey.core.manifest import Manifest
 from resourcey.core.resource import Resource
@@ -80,7 +82,10 @@ def build_auth(
     api_keys = keys if keys is not None else ApiKeysConfig.get_instance()
     key_inner: Resource[Any, Any] = config_api_key_resource(api_keys)
     builder = AuthorizedDependencyBuilder(
-        authenticator=ApiKeyAuthenticator(key_resource=key_inner)
+        authenticator=ApiKeyAuthenticator(key_resource=key_inner),
+        # This rung demonstrates authentication, so every authenticated caller may
+        # use the API. The examples that add authorization narrow this (04, 05).
+        policy_resolver=AllowAllResolver(),
     )
     return builder, config_api_key_view(key_inner)
 

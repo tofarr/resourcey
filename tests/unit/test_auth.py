@@ -48,6 +48,7 @@ from resourcey.auth.auth_api_key_resource import (
 )
 from resourcey.auth.auth_authorized_dependency import AuthorizedDependencyBuilder
 from resourcey.auth.auth_config import ApiKeyConfig, ApiKeysConfig
+from resourcey.auth.auth_policy import AllowAllResolver
 from resourcey.auth.auth_principal import PrincipalKind
 from resourcey.core.dto import DTO
 from resourcey.core.manifest import Manifest
@@ -224,7 +225,10 @@ async def db_app() -> AsyncIterator[tuple[AsyncClient, ApiKeyAuthenticator, Any]
     manifest = Manifest(resources=[view, widgets])
     builder = ApiKeyAuthenticator(key_resource=inner)
     app = create_app(
-        manifest, dependency_builder=AuthorizedDependencyBuilder(authenticator=builder)
+        manifest,
+        dependency_builder=AuthorizedDependencyBuilder(
+            authenticator=builder, policy_resolver=AllowAllResolver()
+        ),
     )
 
     async with manifest:
@@ -599,7 +603,10 @@ async def config_app() -> AsyncIterator[tuple[AsyncClient, ApiKeyAuthenticator]]
     manifest = Manifest(resources=[view, widgets])
     builder = ApiKeyAuthenticator(key_resource=inner)
     app = create_app(
-        manifest, dependency_builder=AuthorizedDependencyBuilder(authenticator=builder)
+        manifest,
+        dependency_builder=AuthorizedDependencyBuilder(
+            authenticator=builder, policy_resolver=AllowAllResolver()
+        ),
     )
     async with manifest:
         transport = ASGITransport(app=app)
