@@ -10,7 +10,8 @@ Verification contract:
   the client row with ``find_by_issuer(iss)``.
 * Validate the token against **that row's** JWKS: ``iss``, ``aud``, ``exp`` /
   ``nbf``, and **pin ``alg`` to the row's allowlist** (no ``none`` /
-  HMAC-confusion).
+  HMAC-confusion). ``aud`` is skipped only when the client sets the explicit
+  ``ANY_AUDIENCE`` (``"*"``) opt-out, for an issuer that issues no ``aud``.
 * Map claims onto the ``Principal`` vocabulary: ``sub`` -> ``external_id``,
   ``scope`` / ``scp`` -> ``scopes``, a roles claim -> ``roles``, the rest ->
   ``claims`` (provenance only).
@@ -31,6 +32,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import logging
 import time
 from base64 import urlsafe_b64decode
 from collections.abc import Awaitable, Callable, Iterable, Mapping
@@ -46,6 +48,7 @@ from joserfc.errors import JoseError
 from joserfc.jwk import KeySet
 from pydantic import ConfigDict, PrivateAttr
 
+from resourcey.auth.auth_oauth_config import ANY_AUDIENCE, effective_audience
 from resourcey.auth.auth_principal import (
     Authenticator,
     AuthResult,
@@ -55,6 +58,12 @@ from resourcey.auth.auth_principal import (
     resolve_auth_result,
 )
 from resourcey.auth.auth_role import roles_from_credential
+
+logger = logging.getLogger(__name__)
+
+# Client ids already warned about the ``audience="*"`` opt-out, so the
+# per-request check logs once rather than on every token.
+_any_audience_warned: set[str] = set()
 
 # The default challenge realm, so a 401 names the scheme.
 OAUTH_CHALLENGE = "Bearer"
@@ -329,14 +338,42 @@ def _claims_valid(claims: dict[str, Any], client: Any) -> bool:
     issuer = getattr(client, "issuer", None)
     if issuer:
         kwargs["iss"] = {"essential": True, "value": issuer}
-    audience = getattr(client, "audience", None)
-    if audience:
+    audience = effective_audience(client)
+    if audience is None:
+        # Fail closed even for a row inserted straight into the database: an
+        # omitted ``aud`` check accepts a token minted for any other app of the
+        # same issuer. The config model rejects this case at startup.
+        logger.warning(
+            "OAuth client %r has no audience or client_id; refusing its tokens",
+            getattr(client, "id", None),
+        )
+        return False
+    if audience == ANY_AUDIENCE:
+        # The explicit opt-out: the issuer is dedicated to this app and issues no
+        # usable ``aud``. ``iss`` / ``exp`` / ``alg`` are still checked below.
+        _warn_any_audience_once(client)
+    else:
         kwargs["aud"] = {"essential": True, "value": audience}
     try:
         jwt.JWTClaimsRegistry(now=now, **kwargs).validate(claims)
     except (JoseError, ValueError, TypeError):
         return False
     return True
+
+
+def _warn_any_audience_once(client: Any) -> None:
+    """Log the ``audience="*"`` opt-out once per client, not on every token."""
+    key = str(getattr(client, "id", None))
+    if key in _any_audience_warned:
+        return
+    _any_audience_warned.add(key)
+    logger.warning(
+        "OAuth client %r disables the audience check (audience=%r): tokens from "
+        "its issuer are accepted for any application. Only safe when that issuer "
+        "is dedicated to this one app.",
+        key,
+        ANY_AUDIENCE,
+    )
 
 
 def _scopes_from(claims: dict[str, Any], scope_claims: Iterable[str]) -> frozenset[str]:

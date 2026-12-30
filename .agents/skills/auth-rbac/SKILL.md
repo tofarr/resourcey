@@ -124,6 +124,21 @@ the `oauth_clients` table is fetched only if its host is listed in
 `APP_OAUTH_JWKS_ALLOWED_HOSTS`. `ANY_JWKS_HOST` (`"*"`) is the explicit dev-only
 opt-out.
 
+`audience` binds a token to *this* application: without it the check accepts a
+token the same issuer minted for a sibling app. An OIDC ID token's `aud` is the
+`client_id`, so a verifying client that names a `client_id` derives its audience
+from it and need not repeat it; a client whose tokens carry a different audience
+(an API identifier for a resource server) states it explicitly. A verifying
+client with neither is rejected at startup, and a client row with neither is
+refused at runtime (fail-closed). A flow-only client (`jwks_uri` unset) never
+verifies a token, so it may omit both.
+
+A client whose issuer genuinely issues no `aud` (a non-conformant JWT access
+token, or an issuer dedicated to this one app) opts out with `audience = "*"`
+(`ANY_AUDIENCE`). That skips only the `aud` check — `iss`, `exp` and `alg` are
+still enforced — and logs a warning. It is only safe when the issuer cannot mint
+tokens for a sibling application; otherwise it reopens the cross-app hole.
+
 Supporting modules: `auth_oauth_config.py` (`OAuthClientConfig`, `IdpConfig` —
 the *verification* fields are `issuer` / `jwks_uri` / `audience` / `algorithms`;
 the *flow* fields are `auth_url` / `token_url` / `refresh_url` /

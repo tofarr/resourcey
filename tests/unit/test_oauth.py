@@ -30,9 +30,11 @@ import base64
 import hashlib
 import hmac
 import json
+import logging
 import time
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 from urllib.parse import unquote_plus, urlparse
 from uuid import UUID
@@ -43,7 +45,7 @@ from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from joserfc import jwt
 from joserfc.jwk import RSAKey
-from pydantic import SecretStr
+from pydantic import SecretStr, ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 from starlette.requests import Request
@@ -51,7 +53,7 @@ from starlette.requests import Request
 from resourcey.auth.auth_api_key import ApiKeyAuthenticator
 from resourcey.auth.auth_api_key_resource import config_api_key_resource
 from resourcey.auth.auth_config import ApiKeyConfig, ApiKeysConfig, SessionCookieConfig
-from resourcey.auth.auth_oauth import ANY_JWKS_HOST, OAuthAuthenticator
+from resourcey.auth.auth_oauth import ANY_JWKS_HOST, OAuthAuthenticator, _claims_valid
 from resourcey.auth.auth_oauth_client import (
     ExternalIdentityBase,
     OAuthBase,
@@ -61,7 +63,7 @@ from resourcey.auth.auth_oauth_client import (
     oauth_token_view,
     stored_oauth_client_resource,
 )
-from resourcey.auth.auth_oauth_config import IdpConfig, OAuthClientConfig
+from resourcey.auth.auth_oauth_config import ANY_AUDIENCE, IdpConfig, OAuthClientConfig
 from resourcey.auth.auth_oauth_provider import OAuthCredentialProvider, TokenResponse
 from resourcey.auth.auth_oauth_routes import register_oauth_routes
 from resourcey.auth.auth_oauth_setup import RUNG_CONFIG, RUNG_DB, configure_oauth
@@ -312,6 +314,85 @@ async def _authenticator(
         http_get=fake_get,
         allowed_hosts=[urlparse(JWKS_URI).hostname],
     )
+
+
+def _claims_for(aud: str) -> dict[str, Any]:
+    now = int(time.time())
+    return {"iss": ISSUER, "sub": "ext-123", "aud": aud, "exp": now + 3600, "iat": now}
+
+
+def test_a_verifying_client_with_a_client_id_derives_the_audience() -> None:
+    """An OIDC ID token's ``aud`` is the ``client_id``, so it is not demanded twice."""
+    client = _client_config(audience=None)
+    assert client.audience == AUDIENCE
+
+
+def test_a_blank_audience_is_derived_from_the_client_id() -> None:
+    """A whitespace-only audience is treated as absent, not as a wildcard."""
+    client = _client_config(audience="   ")
+    assert client.audience == AUDIENCE
+
+
+def test_an_explicit_audience_overrides_the_client_id() -> None:
+    """A resource server whose tokens carry an API identifier states it explicitly."""
+    client = _client_config(audience="https://api.example", client_id="app-1")
+    assert client.audience == "https://api.example"
+
+
+def test_a_verifying_client_with_neither_audience_nor_client_id_is_a_config_error() -> None:
+    """With nothing to bind ``aud`` to, the check would accept any sibling app's token."""
+    with pytest.raises(ValidationError, match="audience"):
+        _client_config(audience=None, client_id=None)
+
+
+def test_a_flow_only_client_may_omit_the_audience() -> None:
+    """No ``jwks_uri`` means no inbound verification, so there is no ``aud`` to check."""
+    client = _client_config(audience=None, jwks_uri=None)
+    assert client.audience is None
+
+
+def test_a_client_row_without_an_audience_derives_the_client_id_at_runtime() -> None:
+    """A DB row that names a ``client_id`` is bound to it, as on the config rung."""
+    client = SimpleNamespace(id="c1", issuer=ISSUER, audience=None, client_id=AUDIENCE)
+    assert _claims_valid(_claims_for(AUDIENCE), client) is True
+    assert _claims_valid(_claims_for("sibling-app"), client) is False
+
+
+def test_a_client_row_with_no_audience_or_client_id_is_refused_at_runtime() -> None:
+    """Defence in depth: a row inserted straight into the DB fails closed."""
+    client = SimpleNamespace(id="c1", issuer=ISSUER, audience=None, client_id=None)
+    assert _claims_valid(_claims_for(AUDIENCE), client) is False
+
+
+def test_an_explicit_any_audience_opt_out_is_accepted() -> None:
+    """``audience='*'`` is an explicit opt-out, even with no client_id."""
+    client = _client_config(audience=ANY_AUDIENCE, client_id=None)
+    assert client.audience == ANY_AUDIENCE
+
+
+def test_an_any_audience_client_accepts_a_token_with_no_aud(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The opt-out skips ``aud`` but still checks ``iss``/``exp``, and warns."""
+    caplog.set_level(logging.WARNING)
+    client = SimpleNamespace(id="any-opt-out", issuer=ISSUER, audience=ANY_AUDIENCE)
+    claims = {"iss": ISSUER, "sub": "ext-123", "exp": int(time.time()) + 3600}
+    assert _claims_valid(claims, client) is True
+    assert any("audience" in record.getMessage() for record in caplog.records)
+
+
+def test_an_any_audience_client_still_checks_the_issuer() -> None:
+    """The opt-out is only for ``aud``; a wrong issuer is still rejected."""
+    client = SimpleNamespace(id="any-opt-out-iss", issuer=ISSUER, audience=ANY_AUDIENCE)
+    claims = {"iss": "https://evil.example", "sub": "ext-123", "exp": int(time.time()) + 3600}
+    assert _claims_valid(claims, client) is False
+
+
+def test_a_token_with_no_aud_is_rejected_by_a_client_that_names_one() -> None:
+    """Without the opt-out, a missing ``aud`` is a mismatch, not a pass."""
+    client = SimpleNamespace(id="strict-aud", issuer=ISSUER, audience=AUDIENCE)
+    claims = {"iss": ISSUER, "sub": "ext-123", "exp": int(time.time()) + 3600}
+    assert _claims_valid(claims, client) is False
 
 
 async def test_a_jwks_fetch_is_refused_when_no_host_is_allowlisted(

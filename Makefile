@@ -40,7 +40,7 @@ specs:
 	quint test specs/secret_at_rest.qnt --main=secret_at_rest --match "^(storedValueIsNeverThePlaintext|readingReturnsTheWrittenPlaintext|plainFieldsAreUnaffected|absentSecretStaysAbsent|legacyRowStillReads|querySurfaceExcludesSecrets|invariantsHold)$$"
 	quint test specs/principal_store.qnt --main=principal_store --match "^(unmatchedKeyIsInvalid|absentIsNotInvalidTest|enabledStoredPrincipalAuthenticates|disabledPrincipalIsRejected|missingPrincipalIsRejected|noStoreTrustsTheCredentialTest|invariantsHold)$$"
 	quint typecheck specs/oauth.qnt
-	quint test specs/oauth.qnt --main=oauth --match "^(failClosedOnNoClientTest|aValidTokenAuthenticates|issuerAndAudienceAreChecked|expiryIsChecked|algorithmIsPinnedNoConfusion|identityIsFailClosed|localUserStoreIsAuthoritativeTest|absentIsNotInvalidTest|refreshSerializesAcrossCallers|invariantsHold)$$"
+	quint test specs/oauth.qnt --main=oauth --match "^(failClosedOnNoClientTest|aValidTokenAuthenticates|issuerAndAudienceAreChecked|expiryIsChecked|algorithmIsPinnedNoConfusion|identityIsFailClosed|localUserStoreIsAuthoritativeTest|absentIsNotInvalidTest|refreshSerializesAcrossCallers|anAudienceOptOutChecksOnlyTheIssuer|invariantsHold)$$"
 	quint test specs/dto_defaults.qnt --main=dto_defaults --match "^(bareUuidIdIsGenerated|customIdentifierStaysClientSupplied|explicitIntentIsHonouredVerbatim|columnDefaultWins|timestampsAreFrameworkOwnedTest|contradictoryDefaultsAreRejected|invariantsHold)$$"
 	quint typecheck specs/filtering.qnt
 	quint test specs/filtering.qnt --main=filtering --match "^(law1_normalisationPreserves|law2_nullSafeNegation|law3_nullSafeNegationGeneralises|law4_positivePushdownIsSound|law5_inFilterAgreesWithEqAndOr|law6_logicalComplementsAgree)$$"
