@@ -630,6 +630,31 @@ class TestFilterIterationFallback:
             with pytest.raises(UnsupportedFilterError, match="read-only"):
                 await service.delete(1, condition=node)
 
+    async def test_the_fallback_refuses_an_oversized_scan(self, sql_env) -> None:
+        """The scan is bounded: exceeding the cap raises instead of paging a partial set."""
+        _maker, resource = sql_env
+        resource.allow_filter_iteration = True
+        resource.max_iterated_documents = 1  # the fixture seeds more than one row
+        node = attr("nope", EqFilter(value=1))
+        async with await resource.get_service() as service:
+            with pytest.raises(UnsupportedFilterError, match="max_iterated_documents"):
+                await service.search(search_filter=node)
+            with pytest.raises(UnsupportedFilterError, match="max_iterated_documents"):
+                await service.count(search_filter=node)
+
+    async def test_the_fallback_scans_only_the_scoped_subset(self, sql_env) -> None:
+        """A convertible conjunct narrows the scan, so the cap counts scoped rows."""
+        _maker, resource = sql_env
+        resource.allow_filter_iteration = True
+        resource.max_iterated_documents = 1  # the table holds more than one row
+        node = and_(
+            attr("name", EqFilter(value="alice")),
+            attr("nope", EqFilter(value=1)),
+        )
+        async with await resource.get_service() as service:
+            assert (await service.search(search_filter=node)).items == []
+            assert await service.count(search_filter=node) == 0
+
     async def test_the_write_error_names_the_rule_seam(self, sql_env) -> None:
         """A reader who hits the asymmetry is told where to fix it."""
         _maker, resource = sql_env

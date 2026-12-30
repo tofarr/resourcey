@@ -39,7 +39,7 @@ from resourcey.core.service import (
 from resourcey.encryption.encryption_fields import decrypt_fields, encrypt_fields, unwrap_secret
 from resourcey.sql.cursor import decode_cursor, encode_cursor, keyset_predicate
 from resourcey.util.missing import MISSING
-from resourcey.util.search_filter import SearchFilter
+from resourcey.util.search_filter import AndFilter, SearchFilter
 from resourcey.util.sort_order import SortOrder
 
 if TYPE_CHECKING:
@@ -258,16 +258,54 @@ class SqlService(Service[T, K]):
 
         Only used when a resource explicitly sets
         ``allow_filter_iteration = True`` — an unbounded scan behind a public GET
-        is otherwise a DoS.
+        is otherwise a DoS. Conjuncts that convert on their own are pushed into
+        the scan, so the cap bounds the scoped candidate set rather than every
+        row; the full filter is still evaluated in memory.
         """
         session = self._active_session()
-        rows = (await session.execute(select(self._resource.table))).mappings().all()
+        cap = self._resource.max_iterated_documents
+        conditions = await self._pushed_conditions(stmt, session, search_filter)
+        scan = select(self._resource.table)
+        if conditions:
+            scan = scan.where(*conditions)
+        rows = (await session.execute(scan.limit(cap + 1))).mappings().all()
+        if len(rows) > cap:
+            raise UnsupportedFilterError(
+                f"The in-memory filter fallback would scan more than {cap} rows of "
+                f"{type(self._resource).__name__}; add a rule to get_filter_rules() to "
+                "push the filter down, or raise max_iterated_documents."
+            )
         surviving = [
             row[self._resource.id_column.name]
             for row in rows
             if search_filter.matches(self._to_dto(row))
         ]
         return stmt.where(self._resource.id_column.in_(surviving))
+
+    async def _pushed_conditions(
+        self, stmt: Any, session: AsyncSession, search_filter: SearchFilter[Any]
+    ) -> list[Any]:
+        """Conditions from a top-level AND that convert on their own.
+
+        The fallback evaluates the full filter in memory, so pushing a *subset*
+        of its conjuncts into the scan only narrows the candidate set; the answer
+        is unchanged. A non-AND tree is not split: pushing one arm of an OR would
+        over-restrict the scan and drop rows.
+        """
+        conditions: list[Any] = []
+        if stmt.whereclause is not None:
+            conditions.append(stmt.whereclause)
+        if not isinstance(search_filter, AndFilter):
+            return conditions
+        converter = self._resource.build_filter_converter(session)
+        for child in search_filter.filters:
+            if not isinstance(child, SearchFilter):
+                continue
+            try:
+                conditions.append(await converter.condition(child))
+            except UnsupportedFilterError:
+                continue
+        return conditions
 
     async def _apply_condition(
         self, stmt: Any, session: AsyncSession, condition: SearchFilter[Any]
@@ -427,7 +465,10 @@ class SqlService(Service[T, K]):
     def _to_dto(self, row: Any) -> T:
         """Build a DTO instance from a result row mapping (column names -> fields)."""
         values = decrypt_fields(
-            self._encryption(), _row_values(self._resource, row), self._encrypted_fields
+            self._encryption(),
+            _row_values(self._resource, row),
+            self._encrypted_fields,
+            allow_plaintext=self._resource.allow_plaintext_secrets,
         )
         return self._resource.get_dto_type().model_validate(values)
 

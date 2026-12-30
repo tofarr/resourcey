@@ -214,6 +214,18 @@ class SqlResource(DefaultCacheStrategyMixin, Resource[T, K]):
     # rule to `get_filter_rules` to push a node down in both directions.
     allow_filter_iteration: bool = False
 
+    # A ceiling on that fallback: it materialises rows, so an unbounded scan
+    # behind a public GET is a memory-exhaustion DoS. Exceeding it raises rather
+    # than returning a partial page or count, which would be silently wrong.
+    max_iterated_documents: int = 10_000
+
+    # Whether a field's stored value may be read as plaintext when it is not
+    # ciphertext. Off by default: a value nobody authenticated is not a secret you
+    # decrypted, it is data that bypassed encryption -- a row written before
+    # encryption was enabled, or a write that skipped the service. Turn it on only
+    # to read such a backlog.
+    allow_plaintext_secrets: bool = False
+
     # ------------------------------------------------------------------
     # Filter conversion seam
     # ------------------------------------------------------------------

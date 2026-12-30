@@ -39,7 +39,7 @@ from resourcey.core.service import (
 from resourcey.encryption.encryption_fields import decrypt_fields, encrypt_fields, unwrap_secret
 from resourcey.util.cursor import decode_cursor, encode_cursor
 from resourcey.util.missing import MISSING
-from resourcey.util.search_filter import SearchFilter
+from resourcey.util.search_filter import AndFilter, SearchFilter
 from resourcey.util.sort_order import SortOrder
 
 if TYPE_CHECKING:
@@ -127,7 +127,12 @@ class MongoService(Service[T, K]):
             result = await self._collection.insert_one(document)
         except Exception as exc:
             if _is_duplicate_key_error(exc):
-                raise ConflictError(str(exc)) from exc
+                # The driver's message names the database, collection, index and the
+                # duplicated value -- another row's data, handed to this caller. The
+                # original is kept as ``__cause__`` for the server-side log.
+                raise ConflictError(
+                    f"{type(self._resource).__name__} write conflicted with an existing record"
+                ) from exc
             raise
         document.setdefault("_id", getattr(result, "inserted_id", None))
         return self._from_document(document)
@@ -319,8 +324,19 @@ class MongoService(Service[T, K]):
     async def _iterated_documents(self, search_filter: SearchFilter[Any] | None) -> list[Any]:
         """The opt-in fallback: every document matching ``search_filter`` in memory."""
         dto_type = self._resource.get_dto_type()
-        result = self._collection.find(None)
-        documents: list[dict[str, Any]] = await result.to_list(length=None)
+        cap = self._resource.max_iterated_documents
+        # Push the conjuncts that convert on their own into the scan so the cap
+        # bounds the scoped candidate set, not the whole collection; the full
+        # filter is still evaluated in memory below.
+        base = await self._pushed_query(search_filter)
+        result = self._collection.find(base)
+        documents: list[dict[str, Any]] = await result.to_list(length=cap + 1)
+        if len(documents) > cap:
+            raise UnsupportedFilterError(
+                f"The in-memory filter fallback would scan more than {cap} documents of "
+                f"{type(self._resource).__name__}; add a rule to get_filter_rules() to "
+                "push the filter down, or raise max_iterated_documents."
+            )
         if search_filter is None:
             return documents
         return [
@@ -328,6 +344,28 @@ class MongoService(Service[T, K]):
             for doc in documents
             if search_filter.matches(dto_type.model_validate(self._raw_dto(doc)))
         ]
+
+    async def _pushed_query(self, search_filter: SearchFilter[Any] | None) -> Query:
+        """The convertible conjuncts of a top-level AND, merged into one query.
+
+        ``_iterated_documents`` evaluates the full filter in memory, so a pushed
+        subset only narrows the scan. A non-AND tree is not split: pushing one
+        arm of an OR would over-restrict the scan and drop rows.
+        """
+        if not isinstance(search_filter, AndFilter):
+            return None
+        converter = self._resource.build_filter_converter()
+        query: Query = None
+        for child in search_filter.filters:
+            if not isinstance(child, SearchFilter):
+                continue
+            try:
+                part = await converter.condition(child)
+            except UnsupportedFilterError:
+                continue
+            if part:
+                query = _merge_query(query, part)
+        return query
 
     async def _search_by_iteration(
         self,
@@ -443,7 +481,12 @@ class MongoService(Service[T, K]):
                 values[name] = document[mongo_field]
         if "_id" in document:
             values[id_field] = document["_id"]
-        return decrypt_fields(self._encryption(), values, self._encrypted_fields)
+        return decrypt_fields(
+            self._encryption(),
+            values,
+            self._encrypted_fields,
+            allow_plaintext=self._resource.allow_plaintext_secrets,
+        )
 
     def _from_document(self, document: dict[str, Any]) -> T:
         """Project a Mongo document into a DTO, running the migration-on-read hook."""

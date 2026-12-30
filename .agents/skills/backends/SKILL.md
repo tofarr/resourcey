@@ -237,6 +237,11 @@ comparison rather than supply a value. A mapping (or a nested list inside `in`)
 raises `UnsupportedFilterError`; enum leaves are encoded to the member's value,
 which is what the document stores.
 
+The fallback is bounded by `max_iterated_documents` (default 10 000). Exceeding
+it raises `UnsupportedFilterError` rather than returning a partial page or a
+partial count: a silently truncated count is a wrong answer, and a truncated
+page hides rows a scope was supposed to include.
+
 The fallback is **reads only**, and the asymmetry is the trap. `update` /
 `delete` refuse it even on an opted-in resource, so a node with no rule works
 on `search` and hard-fails on every write:
