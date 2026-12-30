@@ -40,6 +40,10 @@ from create with no default. A nullable column with no default gets
 `default_for_create=None`. A column may override the inference by placing a
 `DtoField` in its `info` under `DTO_FIELD_INFO_KEY`.
 
+An owner-named column (`user_id`, `author_id`, `owner_id`) is kept out of both
+the create and update requests, so a request body cannot choose it. An explicit
+`DtoField` opts back in (e.g. `in_update_request=True` for reassignment).
+
 **Plain columns only.** A FK column is a plain scalar field; `relationship()`s
 are not projected (a known limitation — nested projection is its own future
 issue). A column typed with `ModelType` keeps the bound model as the field's
@@ -225,6 +229,13 @@ a public `GET` is a denial-of-service risk, and silently ignoring a filter
 would be worse — a filter that fails open is not a filter. There is no
 "unsupported" sentinel a rule can return for the same reason: a rule that
 handles a node must convert it, or raise.
+
+Mongo's leaf rules also reject a **non-scalar** value. The driver reads a
+document where an operand belongs as an operator expression, so a leaf carrying
+`{"$ne": None}` or `{"$regex": ".*"}` would let its producer pick the
+comparison rather than supply a value. A mapping (or a nested list inside `in`)
+raises `UnsupportedFilterError`; enum leaves are encoded to the member's value,
+which is what the document stores.
 
 The fallback is bounded by `max_iterated_documents` (default 10 000). Exceeding
 it raises `UnsupportedFilterError` rather than returning a partial page or a

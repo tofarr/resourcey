@@ -44,7 +44,9 @@ The client fields split into two roles and are **not** conflated:
 
 * **verification** (`issuer`, `jwks_uri`, `audience`, `algorithms`) — what
   `authenticate(request)` reads per request. `iss` selects the row; the token is
-  then validated against **that row's** JWKS.
+  then validated against **that row's** JWKS, including its `aud`. `audience`
+  defaults to `client_id` (the `aud` of an OIDC ID token), so it only needs to be
+  set when the tokens carry a different audience.
 * **flow** (`auth_url`, `token_url`, `refresh_url`, `client_secret`,
   `redirect_uri`, `scopes`) — what the *app* reads for the interactive flow.
 

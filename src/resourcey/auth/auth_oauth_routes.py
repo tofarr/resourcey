@@ -95,7 +95,9 @@ def register_oauth_routes(
     session = session_config if session_config is not None else SessionCookieConfig.get_instance()
     encryption = encryption_service or get_encryption_service()
     token_verifier = authenticator or OAuthAuthenticator(
-        client_resource=client_resource, http_get=http_get
+        client_resource=client_resource,
+        http_get=http_get,
+        allowed_hosts=resolved.jwks_allowed_hosts,
     )
 
     router = APIRouter(tags=["OAuth"])

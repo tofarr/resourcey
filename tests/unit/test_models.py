@@ -45,6 +45,15 @@ class SoloImpl(SoloBase):
     val: int = 1
 
 
+# A hierarchy with one module-level kind, so a local subclass can be added to it
+class Mixed(DiscriminatedUnionMixin, ABC):
+    pass
+
+
+class MixedImpl(Mixed):
+    x: int = 0
+
+
 # Abstract base with no subclasses (for error tests)
 class EmptyBase(DiscriminatedUnionMixin, ABC):
     pass
@@ -175,12 +184,46 @@ class TestDiscriminatedUnionSerialization:
         with pytest.raises(ValueError):
             adapter.validate_python({"meow_volume": 1})
 
+    def test_a_local_subclass_does_not_break_other_kinds(self):
+        """A local subclass stays out of the registry without poisoning the rest.
+
+        A function-scoped class cannot be named on the wire: it may be gone by
+        the time a payload is deserialized, so it is not a kind (see
+        ``test_kinds_excludes_local_classes``). It must not, however, make every
+        *other* kind in the hierarchy unresolvable -- one test helper defined in
+        a function used to break unrelated deserialization in CI.
+        """
+
+        class LocalMixed(Mixed):
+            y: int = 0
+
+        clear_subclass_cache()
+        with pytest.raises(ValueError, match="Unknown kind 'LocalMixed'"):
+            Mixed.resolve_kind("LocalMixed")
+        assert Mixed.resolve_kind("MixedImpl") is MixedImpl
+        adapter: TypeAdapter[Mixed] = TypeAdapter(Mixed)
+        assert isinstance(adapter.validate_python({"kind": "MixedImpl", "x": 1}), MixedImpl)
+
     def test_unknown_kind_raises(self):
         with pytest.raises(ValueError, match="Unknown kind"):
             Animal.resolve_kind("Nonexistent")
 
     def test_resolve_kind_valid(self):
         assert Animal.resolve_kind("Cat") is Cat
+
+    def test_kinds_are_the_resolvable_names(self):
+        assert Animal.kinds() == frozenset({"Cat", "Dog"})
+        for kind in Animal.kinds():
+            assert Animal.resolve_kind(kind).__name__ == kind
+
+    def test_kinds_excludes_local_classes(self):
+        class LocalAnimal(Animal):
+            pass
+
+        assert "LocalAnimal" not in Animal.kinds()
+
+    def test_kinds_empty_when_nothing_is_declared(self):
+        assert EmptyBase.kinds() == frozenset()
 
     def test_no_kinds_defined_raises(self):
         clear_subclass_cache()

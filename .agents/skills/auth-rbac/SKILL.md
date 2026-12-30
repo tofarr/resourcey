@@ -116,9 +116,28 @@ missing / disabled local user is rejected: **the local user store stays
 authoritative over the IdP**. A client row's own `roles` are unioned onto the
 principal's.
 
-The JWKS fetch is cached (`jwks_cache_ttl`) and optionally host-allowlisted
+The JWKS fetch is cached (`jwks_cache_ttl`) and host-allowlisted
 (`allowed_hosts`), because `jwks_uri` from a row is an SSRF vector and
-`authenticate` runs per request.
+`authenticate` runs per request. The allowlist is **closed by default**: unset,
+it is the set of hosts the config-rung clients name, so a `jwks_uri` written to
+the `oauth_clients` table is fetched only if its host is listed in
+`APP_OAUTH_JWKS_ALLOWED_HOSTS`. `ANY_JWKS_HOST` (`"*"`) is the explicit dev-only
+opt-out.
+
+`audience` binds a token to *this* application: without it the check accepts a
+token the same issuer minted for a sibling app. An OIDC ID token's `aud` is the
+`client_id`, so a verifying client that names a `client_id` derives its audience
+from it and need not repeat it; a client whose tokens carry a different audience
+(an API identifier for a resource server) states it explicitly. A verifying
+client with neither is rejected at startup, and a client row with neither is
+refused at runtime (fail-closed). A flow-only client (`jwks_uri` unset) never
+verifies a token, so it may omit both.
+
+A client whose issuer genuinely issues no `aud` (a non-conformant JWT access
+token, or an issuer dedicated to this one app) opts out with `audience = "*"`
+(`ANY_AUDIENCE`). That skips only the `aud` check — `iss`, `exp` and `alg` are
+still enforced — and logs a warning. It is only safe when the issuer cannot mint
+tokens for a sibling application; otherwise it reopens the cross-app hole.
 
 Supporting modules: `auth_oauth_config.py` (`OAuthClientConfig`, `IdpConfig` —
 the *verification* fields are `issuer` / `jwks_uri` / `audience` / `algorithms`;
@@ -161,7 +180,7 @@ Built-ins:
 | `AllowAll` | everything, every row |
 | `DenyAll` | nothing |
 | `ReadOnly` | read / search / count / batch_read |
-| `Owner(owner_field="user_id")` | own rows for read-like and by-id writes; `AllFilter` for **create** (a new row has no owner yet — the resource stamps it); `NoMatchFilter` for an anonymous caller |
+| `Owner(owner_field="user_id")` | own rows for read-like and by-id writes; `AllFilter` for **create** (a new row has no owner yet — the resource stamps it, and an owner-named field is not client-writable by default); `NoMatchFilter` for an anonymous caller |
 | `GroupMember(...)` | outcome selected by the principal's group membership; the resolver pre-binds `group_ids`; unbound / empty is fail-closed |
 | `Acl(ids=...)` | `AttrFilter(id_field, InFilter(values=...))` — one `IN` predicate |
 

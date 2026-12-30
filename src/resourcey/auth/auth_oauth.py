@@ -10,7 +10,8 @@ Verification contract:
   the client row with ``find_by_issuer(iss)``.
 * Validate the token against **that row's** JWKS: ``iss``, ``aud``, ``exp`` /
   ``nbf``, and **pin ``alg`` to the row's allowlist** (no ``none`` /
-  HMAC-confusion).
+  HMAC-confusion). ``aud`` is skipped only when the client sets the explicit
+  ``ANY_AUDIENCE`` (``"*"``) opt-out, for an issuer that issues no ``aud``.
 * Map claims onto the ``Principal`` vocabulary: ``sub`` -> ``external_id``,
   ``scope`` / ``scp`` -> ``scopes``, a roles claim -> ``roles``, the rest ->
   ``claims`` (provenance only).
@@ -19,8 +20,10 @@ Verification contract:
   for a **missing or disabled local user** is rejected. A first-seen ``(iss,
   sub)`` is **fail-closed**.
 
-The ``jwks_uri`` from a row is an SSRF vector and the fetch is **cached**; an
-optional host allowlist bounds it further.
+The ``jwks_uri`` from a row is an SSRF vector and the fetch is **cached**: the
+server issues that request, and whoever writes the row steers where it points.
+The host allowlist is therefore **closed** by default — only the hosts the
+operator declared through config are fetched, unless a deployment opts out.
 
 This module is part of ``resourcey.auth``; it imports only lower framework layers.
 """
@@ -29,6 +32,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import logging
 import time
 from base64 import urlsafe_b64decode
 from collections.abc import Awaitable, Callable, Iterable, Mapping
@@ -44,6 +48,7 @@ from joserfc.errors import JoseError
 from joserfc.jwk import KeySet
 from pydantic import ConfigDict, PrivateAttr
 
+from resourcey.auth.auth_oauth_config import ANY_AUDIENCE, effective_audience
 from resourcey.auth.auth_principal import (
     Authenticator,
     AuthResult,
@@ -54,6 +59,12 @@ from resourcey.auth.auth_principal import (
 )
 from resourcey.auth.auth_role import roles_from_credential
 
+logger = logging.getLogger(__name__)
+
+# Client ids already warned about the ``audience="*"`` opt-out, so the
+# per-request check logs once rather than on every token.
+_any_audience_warned: set[str] = set()
+
 # The default challenge realm, so a 401 names the scheme.
 OAUTH_CHALLENGE = "Bearer"
 
@@ -61,6 +72,10 @@ OAUTH_CHALLENGE = "Bearer"
 # namespaced roles claim; a scoped OAuth token uses ``scope`` or ``scp``).
 DEFAULT_ROLES_CLAIM = "roles"
 DEFAULT_SCOPE_CLAIMS: tuple[str, ...] = ("scope", "scp")
+
+# The explicit opt-out from the JWKS host allowlist: fetch from any host a client
+# row names. Only for a dev box whose rows are entirely operator-written.
+ANY_JWKS_HOST = "*"
 
 # The JWT claims always dropped from ``Principal.claims``: ``sub`` is surfaced on
 # ``external_id``, the scope / roles claims on ``scopes`` / ``roles`` — all
@@ -89,6 +104,9 @@ class OAuthAuthenticator(Authenticator):
     identity_resource: Any = None
     user_resource: Any = None
     jwks_cache_ttl: timedelta | None = timedelta(seconds=300)
+    # Hosts a ``jwks_uri`` may name. Empty by default: the URI comes from a row,
+    # and fetching it is a server-side request the caller partially steers.
+    # ``ANY_JWKS_HOST`` is the explicit "trust every row" opt-out (dev only).
     allowed_hosts: list[str] | None = None
     roles_claim: str = DEFAULT_ROLES_CLAIM
     scope_claims: tuple[str, ...] = DEFAULT_SCOPE_CLAIMS
@@ -198,10 +216,16 @@ class OAuthAuthenticator(Authenticator):
         return keyset
 
     def _host_allowed(self, url: str) -> bool:
-        if self.allowed_hosts is None:
+        """Whether ``url``'s host may be fetched; no allowlist means no host.
+
+        A ``jwks_uri`` is attacker-influenced whenever a row's writer is not the
+        operator, so an unset allowlist must not mean "anywhere": an unfetched
+        JWKS fails the token closed, which is the safe default.
+        """
+        if self.allowed_hosts and ANY_JWKS_HOST in self.allowed_hosts:
             return True
         host = urlparse(url).hostname
-        return host is not None and host in self.allowed_hosts
+        return host is not None and host in (self.allowed_hosts or ())
 
     # ------------------------------------------------------------------
     # Claims -> principal
@@ -314,14 +338,42 @@ def _claims_valid(claims: dict[str, Any], client: Any) -> bool:
     issuer = getattr(client, "issuer", None)
     if issuer:
         kwargs["iss"] = {"essential": True, "value": issuer}
-    audience = getattr(client, "audience", None)
-    if audience:
+    audience = effective_audience(client)
+    if audience is None:
+        # Fail closed even for a row inserted straight into the database: an
+        # omitted ``aud`` check accepts a token minted for any other app of the
+        # same issuer. The config model rejects this case at startup.
+        logger.warning(
+            "OAuth client %r has no audience or client_id; refusing its tokens",
+            getattr(client, "id", None),
+        )
+        return False
+    if audience == ANY_AUDIENCE:
+        # The explicit opt-out: the issuer is dedicated to this app and issues no
+        # usable ``aud``. ``iss`` / ``exp`` / ``alg`` are still checked below.
+        _warn_any_audience_once(client)
+    else:
         kwargs["aud"] = {"essential": True, "value": audience}
     try:
         jwt.JWTClaimsRegistry(now=now, **kwargs).validate(claims)
     except (JoseError, ValueError, TypeError):
         return False
     return True
+
+
+def _warn_any_audience_once(client: Any) -> None:
+    """Log the ``audience="*"`` opt-out once per client, not on every token."""
+    key = str(getattr(client, "id", None))
+    if key in _any_audience_warned:
+        return
+    _any_audience_warned.add(key)
+    logger.warning(
+        "OAuth client %r disables the audience check (audience=%r): tokens from "
+        "its issuer are accepted for any application. Only safe when that issuer "
+        "is dedicated to this one app.",
+        key,
+        ANY_AUDIENCE,
+    )
 
 
 def _scopes_from(claims: dict[str, Any], scope_claims: Iterable[str]) -> frozenset[str]:

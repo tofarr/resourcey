@@ -160,6 +160,11 @@ class Owner(Policy):
     granted whenever the caller is authenticated. An anonymous caller owns
     nothing and is denied.
 
+    An owner-named field (``user_id``, ``author_id``, ``owner_id``) is kept out
+    of the create and update requests by default, so a request body cannot
+    choose the owner; declare an explicit ``DtoField`` to opt back in. A
+    differently-named ``owner_field`` needs the same ``DtoField`` treatment.
+
     A **custom action** is neither ``create`` nor read-like, so it reduces to
     the same owner-scoped filter: the caller may exercise the capability on
     exactly the rows they own, and no others.

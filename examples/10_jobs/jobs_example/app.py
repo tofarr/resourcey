@@ -51,6 +51,7 @@ from resourcey.core.manifest import Manifest
 from resourcey.core.resource import Resource
 from resourcey.http.app import create_app
 from resourcey.jobs.jobs_config import JobsConfig
+from resourcey.jobs.jobs_details import JobDetails
 from resourcey.jobs.jobs_model import jobs_resource, jobs_view
 from resourcey.jobs.jobs_runner import JobRunner
 from resourcey.sql.session_manager import SqlSessionManager
@@ -121,8 +122,10 @@ def build_app(
     manager = session_manager or default_session_manager
 
     # The **inner** jobs resource is what the runner writes through; the view is
-    # what the REST surface registers.
-    inner_jobs = jobs_resource(session_manager=manager)
+    # what the REST surface registers. ``JobDetails.kinds()`` is every kind
+    # registered in the process, so a client may name any of them in a POST
+    # body -- fine for demo kinds; a real app lists only the kinds it exposes.
+    inner_jobs = jobs_resource(session_manager=manager, enqueueable_kinds=JobDetails.kinds())
 
     runner = JobRunner(
         inner_jobs,
