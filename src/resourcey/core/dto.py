@@ -54,6 +54,11 @@ _NO_DEFAULT: Any = object()
 # The field that identifies a row / resource unless a declaration says otherwise.
 DEFAULT_ID_FIELD_NAME = "id"
 
+# Owner-named columns are server-managed by default: a create or update body must
+# not choose them. An app that wants the client to supply one (an admin assigning
+# a row, a membership's target user) declares an explicit ``DtoField``.
+OWNER_FIELD_NAMES = frozenset({"user_id", "author_id", "owner_id"})
+
 # Names owned by the declaration machinery, never DTO fields.
 _RESERVED_NAMES = frozenset({"metadata", "id_field_name"})
 
@@ -386,11 +391,13 @@ def _apply_conventions(
     *,
     identifier_is_backend_managed: bool = False,
 ) -> DtoField:
-    """Apply the id / timestamp conventions the author did not set explicitly.
+    """Apply the id / timestamp / owner conventions the author did not set explicitly.
 
     An explicit ``DtoField`` is honoured verbatim. ``identifier_is_backend_managed``
     lets a caller report a database-owned key so no application-side factory is
-    generated.
+    generated. An owner-named field (``user_id``, ``author_id``, ``owner_id``) is
+    kept out of the create and update requests by default, so a request body
+    cannot choose it.
     """
     if explicit:
         return config
@@ -419,6 +426,10 @@ def _apply_conventions(
             config = config.with_overrides(default_factory_for_create=utc_now)
         if name == "updated_at" and not config.has_default_for("update"):
             config = config.with_overrides(default_factory_for_update=utc_now)
+    if name in OWNER_FIELD_NAMES:
+        # Ownership is server-managed unless the author opts in with an explicit
+        # DtoField; a create or update body must not choose it.
+        config = config.with_overrides(in_create_request=False, in_update_request=False)
     return config
 
 

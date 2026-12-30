@@ -124,6 +124,56 @@ def test_id_convention_not_in_create_or_update_requests():
     assert "id" not in models.update_request.model_fields
 
 
+def test_owner_named_columns_are_not_in_create_or_update_requests():
+    class M(DTO):
+        id: int
+        user_id: UUID
+        author_id: UUID | None = None
+        owner_id: str | None = None
+        label: str
+
+    models = M.get_rest_models()
+    for name in ("user_id", "author_id", "owner_id"):
+        assert name not in models.create_request.model_fields
+        assert name not in models.update_request.model_fields
+        assert name in models.read_response.model_fields
+    # A field that is not owner-named is untouched.
+    assert "label" in models.create_request.model_fields
+
+
+def test_an_explicit_dto_field_re_enables_an_owner_column():
+    class M(DTO):
+        id: int
+        user_id: Annotated[UUID, DtoField(in_create_request=True, in_update_request=True)]
+
+    models = M.get_rest_models()
+    assert "user_id" in models.create_request.model_fields
+    assert "user_id" in models.update_request.model_fields
+
+
+def test_owner_convention_can_be_opted_out_per_operation():
+    # Reassignment is an app decision: opt update in while keeping create closed.
+    class M(DTO):
+        id: int
+        user_id: Annotated[UUID, DtoField(in_create_request=False, in_update_request=True)]
+
+    fields = M.get_fields()
+    assert fields["user_id"].in_create_request is False
+    assert fields["user_id"].in_update_request is True
+
+
+def test_an_explicit_dto_field_disables_the_owner_convention():
+    # Same rule as the id / timestamp conventions: an explicit DtoField is
+    # honoured verbatim, so a metadata-only declaration opts out.
+    class M(DTO):
+        id: int
+        user_id: Annotated[UUID, DtoField(metadata={"label": "Owner"})]
+
+    fields = M.get_fields()
+    assert fields["user_id"].in_create_request is True
+    assert fields["user_id"].in_update_request is True
+
+
 def test_timestamp_convention_gets_create_and_update_defaults():
     fields = MyStoredKey.get_fields()
     assert fields["created_at"].in_create_request is False
