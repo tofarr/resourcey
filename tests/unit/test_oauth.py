@@ -30,6 +30,7 @@ import base64
 import hashlib
 import hmac
 import json
+import logging
 import time
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
@@ -62,7 +63,7 @@ from resourcey.auth.auth_oauth_client import (
     oauth_token_view,
     stored_oauth_client_resource,
 )
-from resourcey.auth.auth_oauth_config import IdpConfig, OAuthClientConfig
+from resourcey.auth.auth_oauth_config import ANY_AUDIENCE, IdpConfig, OAuthClientConfig
 from resourcey.auth.auth_oauth_provider import OAuthCredentialProvider, TokenResponse
 from resourcey.auth.auth_oauth_routes import register_oauth_routes
 from resourcey.auth.auth_oauth_setup import RUNG_CONFIG, RUNG_DB, configure_oauth
@@ -360,6 +361,37 @@ def test_a_client_row_with_no_audience_or_client_id_is_refused_at_runtime() -> N
     """Defence in depth: a row inserted straight into the DB fails closed."""
     client = SimpleNamespace(id="c1", issuer=ISSUER, audience=None, client_id=None)
     assert _claims_valid(_claims_for(AUDIENCE), client) is False
+
+
+def test_an_explicit_any_audience_opt_out_is_accepted() -> None:
+    """``audience='*'`` is an explicit opt-out, even with no client_id."""
+    client = _client_config(audience=ANY_AUDIENCE, client_id=None)
+    assert client.audience == ANY_AUDIENCE
+
+
+def test_an_any_audience_client_accepts_a_token_with_no_aud(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The opt-out skips ``aud`` but still checks ``iss``/``exp``, and warns."""
+    caplog.set_level(logging.WARNING)
+    client = SimpleNamespace(id="any-opt-out", issuer=ISSUER, audience=ANY_AUDIENCE)
+    claims = {"iss": ISSUER, "sub": "ext-123", "exp": int(time.time()) + 3600}
+    assert _claims_valid(claims, client) is True
+    assert any("audience" in record.getMessage() for record in caplog.records)
+
+
+def test_an_any_audience_client_still_checks_the_issuer() -> None:
+    """The opt-out is only for ``aud``; a wrong issuer is still rejected."""
+    client = SimpleNamespace(id="any-opt-out-iss", issuer=ISSUER, audience=ANY_AUDIENCE)
+    claims = {"iss": "https://evil.example", "sub": "ext-123", "exp": int(time.time()) + 3600}
+    assert _claims_valid(claims, client) is False
+
+
+def test_a_token_with_no_aud_is_rejected_by_a_client_that_names_one() -> None:
+    """Without the opt-out, a missing ``aud`` is a mismatch, not a pass."""
+    client = SimpleNamespace(id="strict-aud", issuer=ISSUER, audience=AUDIENCE)
+    claims = {"iss": ISSUER, "sub": "ext-123", "exp": int(time.time()) + 3600}
+    assert _claims_valid(claims, client) is False
 
 
 async def test_oauth_absent_is_not_invalid(

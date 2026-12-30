@@ -32,6 +32,12 @@ from resourcey.config.config_base import BaseConfig
 # authoritative — the token header's ``alg`` is never trusted.
 DEFAULT_ALGORITHMS: tuple[str, ...] = ("RS256",)
 
+# The explicit opt-out from the ``aud`` check: accept any audience from the
+# client's issuer. Only for an issuer dedicated to this one application — if it
+# also mints tokens for a sibling app, this reopens the confused-deputy hole
+# ``aud`` closes.
+ANY_AUDIENCE = "*"
+
 
 def effective_audience(client: Any) -> str | None:
     """The audience a token is verified against.
@@ -39,7 +45,8 @@ def effective_audience(client: Any) -> str | None:
     An OIDC ID token's ``aud`` is the client's ``client_id``, so a client that
     names one need not repeat it as ``audience``. A token whose ``aud`` is an API
     identifier rather than the ``client_id`` (a resource server verifying access
-    tokens) must state ``audience`` explicitly.
+    tokens) must state ``audience`` explicitly. ``ANY_AUDIENCE`` (``"*"``) is an
+    explicit opt-out from the check, for an issuer dedicated to this application.
     """
     audience = getattr(client, "audience", None)
     if isinstance(audience, str) and audience.strip():
@@ -59,8 +66,12 @@ class OAuthClientConfig(BaseModel):
     is omitted it defaults to ``client_id`` (the ``aud`` of an OIDC ID token), so
     only a client whose tokens carry a different audience — an API identifier for
     a resource server — must state it explicitly. A verifying client with neither
-    is a configuration error. ``client_secret`` is ``None`` for a public client
-    (PKCE).
+    is a configuration error. A client may set ``audience`` to
+    :data:`ANY_AUDIENCE` (``"*"``) to opt out of the check entirely, for an
+    issuer dedicated to this application that issues tokens with no ``aud``;
+    that is explicit and logged, and reopens the cross-app risk if the issuer
+    also serves other applications. ``client_secret`` is ``None`` for a public
+    client (PKCE).
     """
 
     id: str
@@ -93,6 +104,9 @@ class OAuthClientConfig(BaseModel):
         if self.jwks_uri is None:
             return self
         effective = effective_audience(self)
+        if effective == ANY_AUDIENCE:
+            self.audience = ANY_AUDIENCE
+            return self
         if effective is None:
             raise ValueError(
                 f"OAuth client {self.id!r} has a jwks_uri but no audience and no "

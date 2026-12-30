@@ -129,6 +129,12 @@ client with neither is rejected at startup, and a client row with neither is
 refused at runtime (fail-closed). A flow-only client (`jwks_uri` unset) never
 verifies a token, so it may omit both.
 
+A client whose issuer genuinely issues no `aud` (a non-conformant JWT access
+token, or an issuer dedicated to this one app) opts out with `audience = "*"`
+(`ANY_AUDIENCE`). That skips only the `aud` check — `iss`, `exp` and `alg` are
+still enforced — and logs a warning. It is only safe when the issuer cannot mint
+tokens for a sibling application; otherwise it reopens the cross-app hole.
+
 Supporting modules: `auth_oauth_config.py` (`OAuthClientConfig`, `IdpConfig` —
 the *verification* fields are `issuer` / `jwks_uri` / `audience` / `algorithms`;
 the *flow* fields are `auth_url` / `token_url` / `refresh_url` /

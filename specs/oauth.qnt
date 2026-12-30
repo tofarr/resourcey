@@ -24,6 +24,9 @@
 //     client's audience is Invalid.
 //   - audienceMismatchRejected: a token whose `aud` is not the row's audience is
 //     Invalid.
+//   - optOutChecksOnlyTheIssuer: a client that opts out of the `aud` check (an
+//     issuer that issues no `aud`) still rejects a wrong `iss` or a disallowed
+//     `alg`.
 //   - expiredRejected: an expired token is Invalid.
 //   - algIsPinned: a token signed with an algorithm outside the row's allowlist
 //     is Invalid — the classic HMAC-confusion attack (an `HS256` token signed
@@ -53,17 +56,20 @@ module oauth {
     signatureValid: bool,
   }
 
-  // A configured client row: its issuer, audience, and accepted algorithms.
-  // The audience may be derived from the client's ``client_id`` at config time
-  // (an OIDC ID token's ``aud``); a row that resolves to neither is refused.
-  type Client = { issuer: str, audience: str, algorithms: Set[str] }
+  // A configured client row: its issuer, audience, accepted algorithms, and
+  // whether it checks `aud`. The audience may be derived from the client's
+  // ``client_id`` at config time (an OIDC ID token's ``aud``); a row that
+  // resolves to neither is refused. ``checksAudience = false`` models the
+  // explicit ``audience = "*"`` opt-out for an issuer that issues no `aud`.
+  type Client = { issuer: str, audience: str, algorithms: Set[str], checksAudience: bool }
 
   // The registry of configured clients (the inner client resource, looked up by
-  // `iss`). Two issuers, one accepting only RS256.
+  // `iss`). All accept only RS256; the third opts out of the `aud` check.
   pure val clients: str -> Client =
     Map(
-      "https://idp.example" -> { issuer: "https://idp.example", audience: "client1", algorithms: Set("RS256") },
-      "https://other.example" -> { issuer: "https://other.example", audience: "client2", algorithms: Set("RS256") }
+      "https://idp.example" -> { issuer: "https://idp.example", audience: "client1", algorithms: Set("RS256"), checksAudience: true },
+      "https://other.example" -> { issuer: "https://other.example", audience: "client2", algorithms: Set("RS256"), checksAudience: true },
+      "https://oauth.example" -> { issuer: "https://oauth.example", audience: "*", algorithms: Set("RS256"), checksAudience: false }
     )
 
   // The ExternalIdentity store: `(iss, sub) -> user_id`. An unmapped pair is a
@@ -72,7 +78,8 @@ module oauth {
     Map(
       ("https://idp.example", "ext-123") -> "user-1",
       ("https://idp.example", "ext-disabled") -> "user-2",
-      ("https://other.example", "ext-9") -> "user-1"
+      ("https://other.example", "ext-9") -> "user-1",
+      ("https://oauth.example", "ext-7") -> "user-1"
     )
 
   // The principal store: the enabled and the disabled internal users.
@@ -81,13 +88,13 @@ module oauth {
 
   // A token is well-formed when it verifies under its issuer's row: the alg is in
   // the row's allowlist, the signature checks out, and the registered claims
-  // agree (issuer, audience, not expired).
+  // agree (issuer, audience unless the row opts out, not expired).
   pure def verifies(token: Token, client: Client): bool =
     all {
       client.algorithms.contains(token.alg),
       token.signatureValid,
       token.iss == client.issuer,
-      token.aud == client.audience,
+      (not(client.checksAudience) or token.aud == client.audience),
       not(token.expired),
     }
 
@@ -155,6 +162,17 @@ module oauth {
 
   pure def audienceMismatchRejected: bool =
     classifyToken(token("https://idp.example", "ext-123", "wrong-aud", "RS256", false, true), true, true) == Invalid
+
+  // The explicit opt-out (`audience = "*"`, modelled as `checksAudience = false`)
+  // skips only the `aud` check: a wrong issuer or a disallowed alg is still
+  // Invalid.
+  pure def optOutChecksOnlyTheIssuer: bool =
+    all {
+      classifyToken(token("https://oauth.example", "ext-7", "sibling-app", "RS256", false, true), true, true) == Authenticated,
+      classifyToken(token("https://oauth.example", "ext-7", "anything", "RS256", false, true), true, true) == Authenticated,
+      classifyToken(token("https://evil.example", "ext-7", "anything", "RS256", false, true), true, true) == Invalid,
+      classifyToken(token("https://oauth.example", "ext-7", "anything", "HS256", false, true), true, true) == Invalid,
+    }
 
   pure def expiredRejected: bool =
     classifyToken(token("https://idp.example", "ext-123", "client1", "RS256", true, true), true, true) == Invalid
@@ -269,6 +287,10 @@ module oauth {
     }
   }
 
+  run anAudienceOptOutChecksOnlyTheIssuer = {
+    assert(optOutChecksOnlyTheIssuer)
+  }
+
   run expiryIsChecked = {
     assert(expiredRejected)
   }
@@ -306,6 +328,7 @@ module oauth {
       assert(aGoodTokenAuthenticates),
       assert(audienceIsScopedToTheIssuer),
       assert(audienceMismatchRejected),
+      assert(optOutChecksOnlyTheIssuer),
       assert(expiredRejected),
       assert(algIsPinned),
       assert(unmappedIdentityIsFailClosed),
