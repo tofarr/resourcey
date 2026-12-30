@@ -319,10 +319,28 @@ def _claims_for(aud: str) -> dict[str, Any]:
     return {"iss": ISSUER, "sub": "ext-123", "aud": aud, "exp": now + 3600, "iat": now}
 
 
-def test_a_verifying_client_without_an_audience_is_a_config_error() -> None:
-    """An omitted ``aud`` check accepts a token minted for any sibling app."""
+def test_a_verifying_client_with_a_client_id_derives_the_audience() -> None:
+    """An OIDC ID token's ``aud`` is the ``client_id``, so it is not demanded twice."""
+    client = _client_config(audience=None)
+    assert client.audience == AUDIENCE
+
+
+def test_a_blank_audience_is_derived_from_the_client_id() -> None:
+    """A whitespace-only audience is treated as absent, not as a wildcard."""
+    client = _client_config(audience="   ")
+    assert client.audience == AUDIENCE
+
+
+def test_an_explicit_audience_overrides_the_client_id() -> None:
+    """A resource server whose tokens carry an API identifier states it explicitly."""
+    client = _client_config(audience="https://api.example", client_id="app-1")
+    assert client.audience == "https://api.example"
+
+
+def test_a_verifying_client_with_neither_audience_nor_client_id_is_a_config_error() -> None:
+    """With nothing to bind ``aud`` to, the check would accept any sibling app's token."""
     with pytest.raises(ValidationError, match="audience"):
-        _client_config(audience=None)
+        _client_config(audience=None, client_id=None)
 
 
 def test_a_flow_only_client_may_omit_the_audience() -> None:
@@ -331,12 +349,17 @@ def test_a_flow_only_client_may_omit_the_audience() -> None:
     assert client.audience is None
 
 
-def test_a_client_row_without_an_audience_is_refused_at_runtime() -> None:
+def test_a_client_row_without_an_audience_derives_the_client_id_at_runtime() -> None:
+    """A DB row that names a ``client_id`` is bound to it, as on the config rung."""
+    client = SimpleNamespace(id="c1", issuer=ISSUER, audience=None, client_id=AUDIENCE)
+    assert _claims_valid(_claims_for(AUDIENCE), client) is True
+    assert _claims_valid(_claims_for("sibling-app"), client) is False
+
+
+def test_a_client_row_with_no_audience_or_client_id_is_refused_at_runtime() -> None:
     """Defence in depth: a row inserted straight into the DB fails closed."""
-    client = SimpleNamespace(id="c1", issuer=ISSUER, audience=None)
+    client = SimpleNamespace(id="c1", issuer=ISSUER, audience=None, client_id=None)
     assert _claims_valid(_claims_for(AUDIENCE), client) is False
-    checked = SimpleNamespace(id="c1", issuer=ISSUER, audience=AUDIENCE)
-    assert _claims_valid(_claims_for(AUDIENCE), checked) is True
 
 
 async def test_oauth_absent_is_not_invalid(

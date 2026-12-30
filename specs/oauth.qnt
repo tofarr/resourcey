@@ -54,6 +54,8 @@ module oauth {
   }
 
   // A configured client row: its issuer, audience, and accepted algorithms.
+  // The audience may be derived from the client's ``client_id`` at config time
+  // (an OIDC ID token's ``aud``); a row that resolves to neither is refused.
   type Client = { issuer: str, audience: str, algorithms: Set[str] }
 
   // The registry of configured clients (the inner client resource, looked up by

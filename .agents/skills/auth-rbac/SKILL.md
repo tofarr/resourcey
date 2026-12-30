@@ -120,11 +120,14 @@ The JWKS fetch is cached (`jwks_cache_ttl`) and optionally host-allowlisted
 (`allowed_hosts`), because `jwks_uri` from a row is an SSRF vector and
 `authenticate` runs per request.
 
-`audience` is **mandatory** on a verifying client (`jwks_uri` set): `aud` is what
-binds a token to *this* application, so omitting the check accepts a token the
-same issuer minted for a sibling app. The config model rejects a missing
-audience at startup, and a client row without one is refused at runtime
-(fail-closed). A flow-only client (`jwks_uri` unset) may omit it.
+`audience` binds a token to *this* application: without it the check accepts a
+token the same issuer minted for a sibling app. An OIDC ID token's `aud` is the
+`client_id`, so a verifying client that names a `client_id` derives its audience
+from it and need not repeat it; a client whose tokens carry a different audience
+(an API identifier for a resource server) states it explicitly. A verifying
+client with neither is rejected at startup, and a client row with neither is
+refused at runtime (fail-closed). A flow-only client (`jwks_uri` unset) never
+verifies a token, so it may omit both.
 
 Supporting modules: `auth_oauth_config.py` (`OAuthClientConfig`, `IdpConfig` —
 the *verification* fields are `issuer` / `jwks_uri` / `audience` / `algorithms`;

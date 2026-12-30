@@ -45,6 +45,7 @@ from joserfc.errors import JoseError
 from joserfc.jwk import KeySet
 from pydantic import ConfigDict, PrivateAttr
 
+from resourcey.auth.auth_oauth_config import effective_audience
 from resourcey.auth.auth_principal import (
     Authenticator,
     AuthResult,
@@ -317,13 +318,14 @@ def _claims_valid(claims: dict[str, Any], client: Any) -> bool:
     issuer = getattr(client, "issuer", None)
     if issuer:
         kwargs["iss"] = {"essential": True, "value": issuer}
-    audience = getattr(client, "audience", None)
-    if not audience:
+    audience = effective_audience(client)
+    if audience is None:
         # Fail closed even for a row inserted straight into the database: an
         # omitted ``aud`` check accepts a token minted for any other app of the
         # same issuer. The config model rejects this case at startup.
         logger.warning(
-            "OAuth client %r has no audience; refusing its tokens", getattr(client, "id", None)
+            "OAuth client %r has no audience or client_id; refusing its tokens",
+            getattr(client, "id", None),
         )
         return False
     kwargs["aud"] = {"essential": True, "value": audience}

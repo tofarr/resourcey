@@ -22,6 +22,8 @@ This module is part of ``resourcey.auth``; it imports only lower framework layer
 
 from __future__ import annotations
 
+from typing import Any
+
 from pydantic import BaseModel, Field, SecretStr, model_validator
 
 from resourcey.config.config_base import BaseConfig
@@ -31,15 +33,34 @@ from resourcey.config.config_base import BaseConfig
 DEFAULT_ALGORITHMS: tuple[str, ...] = ("RS256",)
 
 
+def effective_audience(client: Any) -> str | None:
+    """The audience a token is verified against.
+
+    An OIDC ID token's ``aud`` is the client's ``client_id``, so a client that
+    names one need not repeat it as ``audience``. A token whose ``aud`` is an API
+    identifier rather than the ``client_id`` (a resource server verifying access
+    tokens) must state ``audience`` explicitly.
+    """
+    audience = getattr(client, "audience", None)
+    if isinstance(audience, str) and audience.strip():
+        return audience.strip()
+    client_id = getattr(client, "client_id", None)
+    if isinstance(client_id, str) and client_id.strip():
+        return client_id.strip()
+    return None
+
+
 class OAuthClientConfig(BaseModel):
     """One configured OAuth / OIDC client.
 
     ``issuer`` selects the row for a presented token and is validated against
     it. ``jwks_uri`` ``None`` disables inbound verification (a pure outbound /
-    flow client). ``audience`` is **required** for a verifying client: without
-    it a token minted by the same issuer for a *different* application would be
-    accepted, so a missing audience is a configuration error, not a wildcard.
-    ``client_secret`` is ``None`` for a public client (PKCE).
+    flow client). ``audience`` is what binds a token to this application; when it
+    is omitted it defaults to ``client_id`` (the ``aud`` of an OIDC ID token), so
+    only a client whose tokens carry a different audience — an API identifier for
+    a resource server — must state it explicitly. A verifying client with neither
+    is a configuration error. ``client_secret`` is ``None`` for a public client
+    (PKCE).
     """
 
     id: str
@@ -60,20 +81,27 @@ class OAuthClientConfig(BaseModel):
     refresh_is_single_use: bool = False
 
     @model_validator(mode="after")
-    def _audience_is_required_to_verify(self) -> OAuthClientConfig:
-        """A verifying client must name the audience it accepts.
+    def _verifying_client_has_an_audience(self) -> OAuthClientConfig:
+        """A verifying client must have an audience to bind tokens to this app.
 
         ``aud`` binds a token to the application it was issued for; skipping the
         check accepts any token from the issuer, including one minted for a
-        sibling app or a console session.
+        sibling app or a console session. An OIDC ID token's ``aud`` is the
+        ``client_id``, so it is derived from that rather than demanded twice; a
+        client whose tokens carry a different audience states it explicitly.
         """
         if self.jwks_uri is None:
             return self
-        if self.audience is None or not self.audience.strip():
+        effective = effective_audience(self)
+        if effective is None:
             raise ValueError(
-                f"OAuth client {self.id!r} has a jwks_uri but no audience: "
-                "set the audience this client's tokens carry"
+                f"OAuth client {self.id!r} has a jwks_uri but no audience and no "
+                "client_id: set the audience this client's tokens carry (its "
+                "client_id for an OIDC ID token, or the API identifier for an "
+                "access token)"
             )
+        if self.audience != effective:
+            self.audience = effective
         return self
 
 
