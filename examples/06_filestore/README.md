@@ -195,7 +195,7 @@ so every command passes `--env-file .env`.
 | `MEDIUM_BUCKET` / `MEDIUM_REGION` / `MEDIUM_PREFIX` | — | S3 medium's bucket / region / key prefix. |
 | `MEDIUM_CONNECTION_NAME` | `main` | SQL blob medium's connection. |
 | `APP_DOWNLOAD_URL_TTL_SECONDS` | `900` | How long a `download` / `content` capability stays valid. |
-| `APP_MAX_SIZE` | *(unset)* | Cap on an upload's size, in bytes. |
+| `APP_MAX_SIZE` | `10485760` (10 MiB) | Cap on an upload's size, in bytes. It has a real default because an upload is buffered before it reaches the medium; raise it, or pass `max_size=None` to `FileResource`, to lift it. |
 
 ### Switching media
 

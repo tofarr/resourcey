@@ -44,7 +44,7 @@ from resourcey.core.manifest import Manifest
 from resourcey.core.service import Action, Delete, NotFoundError, Update
 from resourcey.encryption.encryption_config import EncryptionKeyConfig, EncryptionKeysConfig
 from resourcey.encryption.encryption_service import EncryptionService, get_encryption_service
-from resourcey.filestore.file_config import FileStoreConfig
+from resourcey.filestore.file_config import DEFAULT_MAX_UPLOAD_SIZE, FileStoreConfig
 from resourcey.filestore.file_resource import FileResource, file_resource
 from resourcey.filestore.file_routes import register_file_routes
 from resourcey.filestore.file_store import FileStore
@@ -562,7 +562,9 @@ class TestFileResource:
     def test_max_size_property_reflects_the_constructor_argument(self) -> None:
         resource = FileResource(LocalFileStore(), max_size=10)
         assert resource.max_size == 10
-        assert FileResource(LocalFileStore()).max_size is None
+        # The config default is a real cap, and an explicit None lifts it.
+        assert FileResource(LocalFileStore()).max_size == DEFAULT_MAX_UPLOAD_SIZE
+        assert FileResource(LocalFileStore(), max_size=None).max_size is None
 
 
 class TestFileStorageIsolation:
@@ -789,6 +791,37 @@ async def test_happy_path(client: AsyncClient) -> None:
     assert (await client.get(f"/files/{file_id}/content")).status_code == 404
 
 
+async def test_an_upload_over_the_default_cap_is_refused(client: AsyncClient) -> None:
+    """The cap defaults to a number, not to unlimited: an uncapped body is a DoS lever."""
+    oversized = b"x" * (DEFAULT_MAX_UPLOAD_SIZE + 1)
+    response = await client.post(
+        "/files", files={"file": ("big.bin", oversized, "application/octet-stream")}
+    )
+    assert response.status_code == 400
+    assert "cap" in response.json()["error"]["message"]
+
+
+async def test_a_small_cap_still_refuses_a_body_under_the_declared_length(
+    tmp_path: Any,
+) -> None:
+    """The declared length is only a first line: a body inside the allowance is
+    still stopped by the running total, so framing slack cannot be abused."""
+    store = LocalFileStore(root=tmp_path / "blobs")
+    resource = FileResource(store, max_size=16)
+    manifest = Manifest(resources=[], managers=[store])
+    app = create_app(manifest)
+    register_file_routes(app, store, resource=resource, config=FileStoreConfig())
+
+    async with manifest:
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as small:
+            response = await small.post(
+                "/files", files={"file": ("big.bin", b"x" * 64, "application/octet-stream")}
+            )
+    assert response.status_code == 400
+    assert "cap" in response.json()["error"]["message"]
+
+
 async def test_create_returns_201_with_the_computed_fields(client: AsyncClient) -> None:
     created = await client.post("/files", files={"file": ("a.txt", b"hello", "text/plain")})
     assert created.status_code == 201
@@ -1002,7 +1035,7 @@ class TestFileStoreConfig:
         config = FileStoreConfig()
         assert config.download_url_ttl == timedelta(seconds=config.download_url_ttl_seconds)
         assert config.download_url_ttl_seconds > 0
-        assert config.max_size is None
+        assert config.max_size == DEFAULT_MAX_UPLOAD_SIZE
 
     def test_default_medium_is_local(self) -> None:
         assert isinstance(FileStoreConfig().medium, FileStore)

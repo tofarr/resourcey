@@ -23,6 +23,7 @@ This module is part of ``resourcey.auth``; it imports only lower framework layer
 from __future__ import annotations
 
 from typing import Any
+from urllib.parse import urlparse
 
 from pydantic import BaseModel, Field, SecretStr, model_validator
 
@@ -55,6 +56,16 @@ def effective_audience(client: Any) -> str | None:
     if isinstance(client_id, str) and client_id.strip():
         return client_id.strip()
     return None
+
+
+def jwks_hosts(clients: list[OAuthClientConfig]) -> list[str]:
+    """The distinct hosts declared by ``clients``' ``jwks_uri`` values."""
+    hosts: list[str] = []
+    for client in clients:
+        host = urlparse(client.jwks_uri).hostname if client.jwks_uri else None
+        if host is not None and host not in hosts:
+            hosts.append(host)
+    return hosts
 
 
 class OAuthClientConfig(BaseModel):
@@ -138,3 +149,16 @@ class IdpConfig(BaseConfig):
     oauth_refresh_lease_seconds: int = 30
     oauth_jwks_cache_ttl_seconds: int = 300
     oauth_jwks_allowed_hosts: list[str] | None = None
+
+    @property
+    def jwks_allowed_hosts(self) -> list[str]:
+        """The hosts a JWKS may be fetched from: the explicit list, else the config rung's.
+
+        An operator who declares clients in the environment has already named the
+        hosts they trust, so those are the default. A row written to the
+        ``oauth_clients`` table is *not* operator-declared, so its ``jwks_uri``
+        must be allowlisted explicitly to be fetched at all.
+        """
+        if self.oauth_jwks_allowed_hosts is not None:
+            return list(self.oauth_jwks_allowed_hosts)
+        return jwks_hosts(self.oauth_clients)

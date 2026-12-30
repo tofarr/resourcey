@@ -43,6 +43,8 @@ from resourcey.jobs.jobs_config import DEFAULT_MAX_SECONDS_FOR_RUN, JobsConfig
 from resourcey.jobs.jobs_details import JobDetails, JobRun, LogJobDetails
 from resourcey.jobs.jobs_model import (
     CLIENT_STATUS_TYPE,
+    DEFAULT_ENQUEUEABLE_KINDS,
+    INTERNAL_CREATE_CTX_KEY,
     Job,
     JobsBase,
     JobStatus,
@@ -118,7 +120,11 @@ async def jobs() -> AsyncIterator[tuple[async_sessionmaker[AsyncSession], object
     maker = async_sessionmaker(engine, expire_on_commit=False)
     async with engine.begin() as conn:
         await conn.run_sync(JobsBase.metadata.create_all)
-    yield maker, jobs_resource(session_factory=maker)
+    # LogJobDetails is the kind this test app deliberately opens to clients.
+    yield (
+        maker,
+        jobs_resource(session_factory=maker, enqueueable_kinds=frozenset({"LogJobDetails"})),
+    )
     await engine.dispose()
 
 
@@ -580,6 +586,114 @@ async def test_creator_reads_only_its_own_jobs_and_admin_reads_all(jobs_client):
     admin = await jobs_client.get("/jobs", headers=_auth(ADMIN_KEY))
     messages = sorted(i["job_details"]["message"] for i in admin.json()["items"])
     assert messages == ["alice", "bob"]
+
+
+def test_no_job_kind_is_client_enqueueable_by_default() -> None:
+    """The body names a class the runner executes, so the default is deny."""
+    assert frozenset() == DEFAULT_ENQUEUEABLE_KINDS
+    assert jobs_resource()._enqueueable_kinds == DEFAULT_ENQUEUEABLE_KINDS
+
+
+def _view_app(inner):  # type: ignore[no-untyped-def]
+    """A REST app over ``inner``, with the same owner-scoping policy as ``jobs_client``."""
+    key_inner = config_api_key_resource(_keys())
+    builder = AuthorizedDependencyBuilder(
+        authenticator=ApiKeyAuthenticator(key_resource=key_inner),
+        policy_resolver=JOBS_POLICIES,
+        posture=Posture.OPTIONAL,
+    )
+    manifest = Manifest(resources=[jobs_view(inner), config_api_key_view(key_inner)])
+    return create_app(manifest, dependency_builder=builder)
+
+
+async def test_a_client_cannot_enqueue_a_kind_the_app_did_not_open(jobs) -> None:
+    """A declared-but-internal kind stays unreachable from the wire (#205)."""
+    maker, _inner = jobs
+    app = _view_app(jobs_resource(session_factory=maker))
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+        response = await client.post(
+            "/jobs",
+            json={"job_details": {"kind": "LogJobDetails", "message": "x"}},
+            headers=_auth(ALICE_KEY),
+        )
+        assert response.status_code == 403
+        listed = await client.get("/jobs", headers=_auth(ADMIN_KEY))
+        assert listed.json()["items"] == []
+
+
+async def test_opening_every_declared_kind_uses_the_registry(jobs) -> None:
+    """An app that wants every kind open passes ``JobDetails.kinds()``."""
+    maker, _inner = jobs
+    inner = jobs_resource(session_factory=maker, enqueueable_kinds=JobDetails.kinds())
+    app = _view_app(inner)
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+        response = await client.post(
+            "/jobs",
+            json={"job_details": {"kind": "LogJobDetails", "message": "x"}},
+            headers=_auth(ALICE_KEY),
+        )
+        assert response.status_code == 201
+
+
+async def test_the_default_wiring_denies_a_client_chosen_kind(jobs) -> None:
+    """A request is a request even with no auth builder: the default is deny."""
+    maker, _inner = jobs
+    inner = jobs_resource(session_factory=maker)
+    app = create_app(Manifest(resources=[jobs_view(inner)]))
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+        response = await client.post(
+            "/jobs", json={"job_details": {"kind": "LogJobDetails", "message": "x"}}
+        )
+        assert response.status_code == 403
+    assert await _find(inner, job_details_kind="LogJobDetails") == []
+
+
+async def test_an_anonymous_client_is_still_subject_to_the_allowlist(jobs) -> None:
+    """No principal is not "internal": an anonymous create is still a request."""
+    maker, _inner = jobs
+    key_inner = config_api_key_resource(_keys())
+    # No policy_resolver, so the builder's default AllowAllResolver permits the
+    # anonymous create; only the kind allowlist stands in its way.
+    builder = AuthorizedDependencyBuilder(
+        authenticator=ApiKeyAuthenticator(key_resource=key_inner),
+        posture=Posture.OPTIONAL,
+    )
+    inner = jobs_resource(session_factory=maker)
+    app = create_app(
+        Manifest(resources=[jobs_view(inner), config_api_key_view(key_inner)]),
+        dependency_builder=builder,
+    )
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+        response = await client.post(
+            "/jobs", json={"job_details": {"kind": "LogJobDetails", "message": "x"}}
+        )
+        assert response.status_code == 403
+    assert await _find(inner, job_details_kind="LogJobDetails") == []
+
+
+async def test_an_explicit_internal_producer_may_enqueue_any_kind(jobs) -> None:
+    """A producer marks its own create internal; the allowlist does not bind it."""
+    maker, _inner = jobs
+    inner = jobs_resource(session_factory=maker)
+    async with await inner.get_service({INTERNAL_CREATE_CTX_KEY: True}) as service:
+        row = await service.create(
+            inner.get_dto_type().model_validate(
+                {"job_details": {"kind": "LogJobDetails", "message": "internal"}}
+            )
+        )
+    assert row is not None
+
+
+async def test_the_runner_marks_its_create_internal(jobs) -> None:
+    """The runner's ``enqueue`` is the producer surface, so the allowlist skips it."""
+    maker, _inner = jobs
+    runner = JobRunner(jobs_resource(session_factory=maker), config=_config(), enabled=False)
+    row = await runner.enqueue(LogJobDetails(message="internal"))
+    assert row is not None
 
 
 async def test_the_creator_field_is_stamped_and_not_client_writable(jobs_client):

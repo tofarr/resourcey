@@ -59,7 +59,7 @@ from resourcey.encryption.encryption_service import EncryptionService, get_encry
 from resourcey.filestore.file_config import FileStoreConfig
 from resourcey.filestore.file_store import FileStore, StoredObject
 from resourcey.util.cursor import decode_cursor, encode_cursor
-from resourcey.util.missing import MISSING
+from resourcey.util.missing import MISSING, Missing
 from resourcey.util.search_filter import SearchFilter
 from resourcey.util.sort_order import SortOrder
 
@@ -127,8 +127,8 @@ class FileResource(DefaultCacheStrategyMixin, Resource[T, K]):
         store: The medium the bytes live in. The same instance must be entered
             through the manifest's ``managers`` slot.
         path: An explicit REST path segment (default ``"files"``).
-        max_size: An optional cap on an upload's size, in bytes (default:
-            ``FileStoreConfig.max_size``).
+        max_size: A cap on an upload's size, in bytes (default:
+            ``FileStoreConfig.max_size``). Pass ``None`` to lift the cap.
         download_url_ttl_seconds: The download-capability TTL (default:
             ``FileStoreConfig.download_url_ttl_seconds``).
     """
@@ -138,13 +138,13 @@ class FileResource(DefaultCacheStrategyMixin, Resource[T, K]):
         store: FileStore,
         *,
         path: str = "files",
-        max_size: int | None = None,
+        max_size: int | Missing | None = MISSING,
         download_url_ttl_seconds: int | None = None,
     ) -> None:
         self._store = store
         self._path = path
         config = FileStoreConfig.get_instance()
-        self._max_size = max_size if max_size is not None else config.max_size
+        self._max_size: int | None = config.max_size if isinstance(max_size, Missing) else max_size
         self._download_url_ttl_seconds = (
             download_url_ttl_seconds
             if download_url_ttl_seconds is not None

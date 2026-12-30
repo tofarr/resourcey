@@ -36,7 +36,7 @@ from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
-from urllib.parse import unquote_plus
+from urllib.parse import unquote_plus, urlparse
 from uuid import UUID
 
 import pytest
@@ -53,7 +53,7 @@ from starlette.requests import Request
 from resourcey.auth.auth_api_key import ApiKeyAuthenticator
 from resourcey.auth.auth_api_key_resource import config_api_key_resource
 from resourcey.auth.auth_config import ApiKeyConfig, ApiKeysConfig, SessionCookieConfig
-from resourcey.auth.auth_oauth import OAuthAuthenticator, _claims_valid
+from resourcey.auth.auth_oauth import ANY_JWKS_HOST, OAuthAuthenticator, _claims_valid
 from resourcey.auth.auth_oauth_client import (
     ExternalIdentityBase,
     OAuthBase,
@@ -312,6 +312,7 @@ async def _authenticator(
         identity_resource=identity_resource,
         user_resource=user_resource,
         http_get=fake_get,
+        allowed_hosts=[urlparse(JWKS_URI).hostname],
     )
 
 
@@ -392,6 +393,69 @@ def test_a_token_with_no_aud_is_rejected_by_a_client_that_names_one() -> None:
     client = SimpleNamespace(id="strict-aud", issuer=ISSUER, audience=AUDIENCE)
     claims = {"iss": ISSUER, "sub": "ext-123", "exp": int(time.time()) + 3600}
     assert _claims_valid(claims, client) is False
+
+
+async def test_a_jwks_fetch_is_refused_when_no_host_is_allowlisted(
+    maker: async_sessionmaker[AsyncSession], rsa_key: RSAKey
+) -> None:
+    """An unset allowlist denies every host; the fetch never happens."""
+    fetched: list[str] = []
+
+    async def record(url: str) -> dict[str, Any]:
+        fetched.append(url)
+        return {"keys": [rsa_key.as_dict(private=False)]}
+
+    client_resource = config_oauth_client_resource(_idp_config())
+    auth = OAuthAuthenticator(client_resource=client_resource, http_get=record)
+    result = await auth.authenticate(_request({"Authorization": f"Bearer {_token(rsa_key)}"}))
+    assert result.credential_valid is False
+    assert fetched == []
+
+
+async def test_a_jwks_fetch_is_refused_for_a_host_off_the_allowlist(
+    maker: async_sessionmaker[AsyncSession], rsa_key: RSAKey
+) -> None:
+    """A row pointing at another host (an internal address, say) is not fetched."""
+    fetched: list[str] = []
+
+    async def record(url: str) -> dict[str, Any]:
+        fetched.append(url)
+        return {"keys": [rsa_key.as_dict(private=False)]}
+
+    internal = _client_config(jwks_uri="http://169.254.169.254/latest/jwks")
+    client_resource = config_oauth_client_resource(_idp_config(internal))
+    auth = OAuthAuthenticator(
+        client_resource=client_resource, http_get=record, allowed_hosts=["idp.example"]
+    )
+    result = await auth.authenticate(_request({"Authorization": f"Bearer {_token(rsa_key)}"}))
+    assert result.credential_valid is False
+    assert fetched == []
+
+
+async def test_any_jwks_host_is_an_explicit_opt_out(
+    maker: async_sessionmaker[AsyncSession], jwks: dict[str, Any], rsa_key: RSAKey
+) -> None:
+    """``ANY_JWKS_HOST`` restores the old fetch-anywhere behaviour, on purpose."""
+    client_resource = config_oauth_client_resource(_idp_config())
+
+    async def fake_get(url: str) -> dict[str, Any]:
+        return jwks
+
+    auth = OAuthAuthenticator(
+        client_resource=client_resource, http_get=fake_get, allowed_hosts=[ANY_JWKS_HOST]
+    )
+    result = await auth.authenticate(_request({"Authorization": f"Bearer {_token(rsa_key)}"}))
+    assert result.credential_valid is True
+
+
+def test_the_config_rung_hosts_are_the_default_allowlist() -> None:
+    """Operator-declared clients already name the hosts they trust."""
+    assert _idp_config().jwks_allowed_hosts == [urlparse(JWKS_URI).hostname]
+
+
+def test_an_explicit_allowlist_overrides_the_derived_one() -> None:
+    config = IdpConfig(oauth_clients=[_client_config()], oauth_jwks_allowed_hosts=["keys.example"])
+    assert config.jwks_allowed_hosts == ["keys.example"]
 
 
 async def test_oauth_absent_is_not_invalid(
