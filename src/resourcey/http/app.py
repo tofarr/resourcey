@@ -3,8 +3,8 @@
 These are **free functions**, not methods on
 :class:`~resourcey.core.manifest.Manifest`, so HTTP construction stays out of
 ``core``. ``create_app`` builds a fresh :class:`~fastapi.FastAPI` wired to the
-manifest's lifespan, its routes, error handlers, optional CORS, and the app's
-OpenAPI title / description.
+manifest's lifespan, its routes, error handlers, optional CORS, the app's
+OpenAPI title / description, and the docs page.
 ``add_to_app`` mounts the same onto a user-owned app and deliberately does
 **not** wire a lifespan — Starlette has a single lifespan slot, so the caller
 composes it explicitly.
@@ -14,7 +14,7 @@ This module imports no code outside the framework.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -29,6 +29,20 @@ from resourcey.http.routes import register_error_handlers, register_routes
 DEFAULT_APP_TITLE = "Resourcey API"
 DEFAULT_APP_VERSION = "0.1.0"
 
+# Swagger UI's own defaults show every operation expanded and every schema, which
+# turns a large generated surface into a long scroll, and gate the request editor
+# behind a "Try it out" click. These four make the page navigable and immediately
+# usable without hiding anything permanently: filter searches operation names,
+# "none" collapses each tag, -1 drops the schemas section, and tryItOutEnabled
+# opens each operation with its fields already editable. Pass
+# ``swagger_ui_parameters`` to change any of them.
+DEFAULT_SWAGGER_UI_PARAMETERS: dict[str, Any] = {
+    "filter": True,
+    "docExpansion": "none",
+    "defaultModelsExpandDepth": -1,
+    "tryItOutEnabled": True,
+}
+
 
 def create_app(
     manifest: Manifest,
@@ -42,6 +56,7 @@ def create_app(
     batch_edit: bool = True,
     batch_edit_path: str = DEFAULT_BATCH_PATH,
     batch_edit_max_edits: int | None = None,
+    swagger_ui_parameters: Mapping[str, Any] | None = None,
 ) -> FastAPI:
     """Build a fresh FastAPI app wired to this manifest's lifecycle.
 
@@ -67,12 +82,22 @@ def create_app(
             reads ``RequestLimitsConfig.max_batch_edits`` — ``APP_MAX_BATCH_EDITS``,
             default 100. A cross-resource batch is the easiest way to turn one
             request into unbounded work, so it is never uncapped.
+        swagger_ui_parameters: Swagger UI options, merged over
+            :data:`DEFAULT_SWAGGER_UI_PARAMETERS`. Pass individual keys to
+            override them, or a full set to opt out of the tuned defaults.
+            Build a user-owned app with
+            ``FastAPI(swagger_ui_parameters=DEFAULT_SWAGGER_UI_PARAMETERS)`` to
+            get the same defaults alongside :func:`add_to_app`.
     """
     app = FastAPI(
         title=title,
         description=description or "",
         version=version,
         lifespan=_lifespan(manifest),
+        swagger_ui_parameters={
+            **DEFAULT_SWAGGER_UI_PARAMETERS,
+            **dict(swagger_ui_parameters or {}),
+        },
     )
     _configure_cors(app, cors_origins)
     add_to_app(
