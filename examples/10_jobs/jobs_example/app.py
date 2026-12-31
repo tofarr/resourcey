@@ -102,6 +102,21 @@ def build_auth(
     return builder, config_api_key_view(key_inner)
 
 
+APP_TITLE = "Resourcey Example 10 — Durable Jobs"
+APP_DESCRIPTION = """\
+A durable, claimable job queue served as the governed `jobs` resource.
+
+`POST /jobs` enqueues a job with a body like
+`{"job_details": {"kind": "EchoJobDetails", "message": "hi"}}`. A running
+`JobRunner` claims it, runs it exactly once, and writes the terminal status, with
+retries and a stale-claim sweep that recovers a crashed worker. A scheduled task
+enqueues an echo job every tick to keep the demo moving.
+
+A `USER` may enqueue, read, and cancel only its own jobs; `ADMIN` may act on any.
+Use the "Authorize" button with a key from the `.env` block.
+"""
+
+
 def build_app(
     *,
     session_manager: SqlSessionManager | None = None,
@@ -153,7 +168,16 @@ def build_app(
         # loop, and the task scheduler — in that order, and exited in reverse.
         managers=[manager, runner, scheduler],
     )
-    return manifest, create_app(manifest, dependency_builder=builder), runner
+    return (
+        manifest,
+        create_app(
+            manifest,
+            title=APP_TITLE,
+            description=APP_DESCRIPTION,
+            dependency_builder=builder,
+        ),
+        runner,
+    )
 
 
 manifest, app, runner = build_app()

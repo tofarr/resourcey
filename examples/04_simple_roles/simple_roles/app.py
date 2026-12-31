@@ -145,6 +145,19 @@ def build_auth(
     return builder, config_api_key_view(key_inner)
 
 
+APP_TITLE = "Resourcey Example 04 — Simple Roles"
+APP_DESCRIPTION = """\
+The message board secured by role-carrying API keys. Reads are public; writes
+depend on the caller's role:
+
+* `ADMIN` may write `threads` and `messages`, and read the stored `users`.
+* `MODERATOR` may create, update, and delete any `messages` row.
+* `USER` may create messages and edit only its own.
+
+Use the "Authorize" button with one of the keys from the `.env` block.
+"""
+
+
 def build_app(
     *,
     session_manager: SqlSessionManager | None = None,
@@ -170,7 +183,12 @@ def build_app(
         ],
         managers=[manager],
     )
-    app = create_app(manifest, dependency_builder=builder)
+    app = create_app(
+        manifest,
+        title=APP_TITLE,
+        description=APP_DESCRIPTION,
+        dependency_builder=builder,
+    )
     # The `me` endpoint (issue #150) exposes the authenticated principal in the
     # OIDC UserInfo shape, reading the caller's own row from the same user store
     # the authenticator validates — so a USER that cannot read the admin-only

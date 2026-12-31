@@ -39,6 +39,18 @@ from resourcey.mongo.mongo_config import MongoConfig
 default_client_manager = MongoClientManager(MongoConfig.get_instance())
 
 
+APP_TITLE = "Resourcey Example 02 — Message Board (MongoDB)"
+APP_DESCRIPTION = """\
+The MongoDB counterpart of example 01: the same `threads` and `messages` board,
+declared DTO-first and served by `MongoResource`s.
+
+Ids are client-supplied UUIDs rather than auto-increment integers, and documents
+are migrated with `migrate_document` on startup instead of Alembic revisions.
+
+Start with `POST /threads`, then `POST /messages` with the thread's `id`.
+"""
+
+
 def build_app(
     dependency_builder: DependencyBuilder | None = None,
     client_manager: MongoClientManager | None = None,
@@ -59,7 +71,12 @@ def build_app(
         ],
         managers=[manager],
     )
-    return manifest, create_app(manifest, dependency_builder=dependency_builder)
+    return manifest, create_app(
+        manifest,
+        title=APP_TITLE,
+        description=APP_DESCRIPTION,
+        dependency_builder=dependency_builder,
+    )
 
 
 manifest, app = build_app()

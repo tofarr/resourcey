@@ -3,7 +3,8 @@
 These are **free functions**, not methods on
 :class:`~resourcey.core.manifest.Manifest`, so HTTP construction stays out of
 ``core``. ``create_app`` builds a fresh :class:`~fastapi.FastAPI` wired to the
-manifest's lifespan, its routes, error handlers, and optional CORS.
+manifest's lifespan, its routes, error handlers, optional CORS, and the app's
+OpenAPI title / description.
 ``add_to_app`` mounts the same onto a user-owned app and deliberately does
 **not** wire a lifespan — Starlette has a single lifespan slot, so the caller
 composes it explicitly.
@@ -25,10 +26,16 @@ from resourcey.http.batch_routes import DEFAULT_BATCH_PATH, register_batch_route
 from resourcey.http.dependency_builder import DependencyBuilder
 from resourcey.http.routes import register_error_handlers, register_routes
 
+DEFAULT_APP_TITLE = "Resourcey API"
+DEFAULT_APP_VERSION = "0.1.0"
+
 
 def create_app(
     manifest: Manifest,
     *,
+    title: str = DEFAULT_APP_TITLE,
+    description: str | None = None,
+    version: str = DEFAULT_APP_VERSION,
     cors_origins: list[str] | None = None,
     dependency_builder: DependencyBuilder | None = None,
     tags: Sequence[str] | None = None,
@@ -43,6 +50,11 @@ def create_app(
 
     Args:
         manifest: The resource set to serve.
+        title: The app's name in the OpenAPI document and docs UI
+            (``info.title``).
+        description: The app's OpenAPI description, as Markdown rendered above
+            the operations in the docs UI. ``None`` leaves it empty.
+        version: The API version reported in ``info.version``.
         cors_origins: Allowed CORS origins; empty/``None`` adds no middleware.
         dependency_builder: How each resource's per-request service dependency
             is built; ``None`` uses the default builder.
@@ -56,7 +68,12 @@ def create_app(
             default 100. A cross-resource batch is the easiest way to turn one
             request into unbounded work, so it is never uncapped.
     """
-    app = FastAPI(lifespan=_lifespan(manifest))
+    app = FastAPI(
+        title=title,
+        description=description or "",
+        version=version,
+        lifespan=_lifespan(manifest),
+    )
     _configure_cors(app, cors_origins)
     add_to_app(
         manifest,

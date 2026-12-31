@@ -85,6 +85,19 @@ default_session_manager = SqlSessionManager(SqlConfig.get_instance())
 DEFAULT_BASE_URL = os.environ.get("WEBHOOKS_EXAMPLE_BASE_URL", "http://127.0.0.1:8088")
 
 
+APP_TITLE = "Resourcey Example 08 — Webhooks"
+APP_DESCRIPTION = """\
+Edit-event triggers on the example 01 board: every successful write to `threads`
+or `messages` is delivered as an HTTP `POST` to a configured URL, with the
+configured headers and retry policy.
+
+`threads` attaches its trigger directly in the resource declaration; `messages`
+gets its trigger from the `APP_TRIGGERS_*` config through the triggered
+dependency builder. The app also mounts a receiver at `POST /_webhooks/{name}`
+that logs each delivery, so the demo runs with nothing external.
+"""
+
+
 def build_app(
     *,
     session_manager: SqlSessionManager | None = None,
@@ -150,7 +163,12 @@ def build_app(
     managers.append(builder)
 
     manifest = Manifest(resources=[threads, messages], managers=managers)
-    app = create_app(manifest, dependency_builder=builder)
+    app = create_app(
+        manifest,
+        title=APP_TITLE,
+        description=APP_DESCRIPTION,
+        dependency_builder=builder,
+    )
     register_webhook_routes(app)
 
     webhook_triggers: list[WebhookTrigger] = [threads_trigger]

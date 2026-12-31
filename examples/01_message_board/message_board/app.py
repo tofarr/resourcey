@@ -36,6 +36,20 @@ from resourcey.sql.sql_resource import SqlResource
 default_session_manager = SqlSessionManager(SqlConfig.get_instance())
 
 
+APP_TITLE = "Resourcey Example 01 — Message Board (SQL)"
+APP_DESCRIPTION = """\
+The reference message board: two SQLAlchemy models, `Thread` and `Message`,
+declared as `SqlResource`s and served as generated REST endpoints.
+
+Start with `POST /threads`, then `POST /messages` with the thread's `id`.
+`GET /messages?thread_id__eq=<id>` lists a thread's messages and
+`GET /messages?text__contains=<text>` searches them. `POST /batch-edit` writes
+across both resources in one request.
+
+This example serves an open API, so there is no "Authorize" button.
+"""
+
+
 def build_app(
     dependency_builder: DependencyBuilder | None = None,
     session_manager: SqlSessionManager | None = None,
@@ -56,7 +70,12 @@ def build_app(
         ],
         managers=[manager],
     )
-    return manifest, create_app(manifest, dependency_builder=dependency_builder)
+    return manifest, create_app(
+        manifest,
+        title=APP_TITLE,
+        description=APP_DESCRIPTION,
+        dependency_builder=dependency_builder,
+    )
 
 
 manifest, app = build_app()

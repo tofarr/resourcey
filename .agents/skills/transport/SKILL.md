@@ -13,15 +13,20 @@ layer that knows FastAPI; `core` must not import it.
 ## App assembly
 
 ```python
-create_app(manifest, *, cors_origins=None, dependency_builder=None, tags=None)
+create_app(manifest, *, title=DEFAULT_APP_TITLE, description=None,
+           version=DEFAULT_APP_VERSION, cors_origins=None,
+           dependency_builder=None, tags=None)
 add_to_app(manifest, app, *, prefix="/", dependency_builder=None, tags=None)
 ```
 
 `create_app` builds a fresh FastAPI whose lifespan is `async with manifest`, then
-mounts routes + error handlers + CORS. `add_to_app` mounts the same onto a
-user-owned app and **does not wire a lifespan** (Starlette has one lifespan slot,
-so the caller composes it). Both thread `dependency_builder` through to
-`register_routes`.
+mounts routes + error handlers + CORS. `title`, `description`, and `version` are
+the OpenAPI `info` fields: they name the app and describe it in `/docs` and
+`/redoc` (the generated operations carry their own summaries and descriptions).
+`add_to_app` mounts the same onto a user-owned app and **does not wire a
+lifespan** (Starlette has one lifespan slot, so the caller composes it); the
+caller owns that app's OpenAPI metadata too. Both thread `dependency_builder`
+through to `register_routes`.
 
 ## The DependencyBuilder seam
 

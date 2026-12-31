@@ -151,6 +151,18 @@ def manager_session_source(manager: SqlSessionManager) -> Any:
     return source
 
 
+APP_TITLE = "Resourcey Example 05 — Full RBAC"
+APP_DESCRIPTION = """\
+The message board secured by stored RBAC: users, groups, roles, and permissions
+are tables, and each request's grant is resolved through group → role →
+permission. API keys live in the store too (digest only), so revoking one is a
+row change.
+
+Use the "Authorize" button with an admin, author, viewer, or ungranted key from
+the seed to see the same board through different grants.
+"""
+
+
 def build_app(
     *,
     session_manager: SqlSessionManager | None = None,
@@ -177,7 +189,12 @@ def build_app(
     resources.extend(rbac_resources(session_manager=manager))
 
     manifest = Manifest(resources=resources, managers=[manager])
-    app = create_app(manifest, dependency_builder=builder)
+    app = create_app(
+        manifest,
+        title=APP_TITLE,
+        description=APP_DESCRIPTION,
+        dependency_builder=builder,
+    )
     # The `me` endpoint (issue #150) exposes the authenticated principal in the
     # OIDC UserInfo shape. It reads the caller's own `users` row directly (not
     # through the `users` policy, whose surface here is admin-only), enriching
