@@ -35,7 +35,7 @@ import uuid
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable, Iterable
 from enum import StrEnum
-from typing import Any
+from typing import Any, ClassVar
 
 from fastapi import Depends, HTTPException, Request, status
 from pydantic import BaseModel, ConfigDict, Field
@@ -147,6 +147,15 @@ class Authenticator(DiscriminatedUnionMixin, ABC):
     caches the result on the request so several consumers authenticate once.
     """
 
+    uses_cookies: ClassVar[bool] = False
+    """Whether the browser attaches this credential by itself.
+
+    An ambient credential is the only kind another origin can borrow, so the
+    transport's write-origin guard keys off this (see
+    :func:`carries_browser_credentials`). A caller-chosen credential — an API
+    key, a bearer token — is not ambient and must not be guarded.
+    """
+
     @abstractmethod
     async def authenticate(self, request: Request) -> AuthResult:
         """Resolve ``request``'s credential into an :class:`AuthResult`."""
@@ -217,6 +226,19 @@ class CompositeAuthenticator(Authenticator):
         dependency.__signature__ = inspect.Signature(parameters=parameters)  # type: ignore[attr-defined]
         dependency.__name__ = "composite_authenticator_dependency"
         return dependency
+
+
+def carries_browser_credentials(authenticator: Authenticator) -> bool:
+    """Whether ``authenticator`` can authenticate with a credential the browser attaches.
+
+    True for a cookie authenticator, including one inside a
+    :class:`CompositeAuthenticator`, so an app mixing a cookie with a bearer token
+    still gets the transport's write-origin guard. A caller-chosen credential
+    (an API key, a bearer token) is never ambient, so a lone one is unguarded.
+    """
+    if isinstance(authenticator, CompositeAuthenticator):
+        return any(carries_browser_credentials(child) for child in authenticator.authenticators)
+    return authenticator.uses_cookies
 
 
 def _combine(results: Iterable[AuthResult]) -> AuthResult:

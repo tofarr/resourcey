@@ -30,6 +30,7 @@ from pydantic import Field, PrivateAttr, SkipValidation, field_validator
 from resourcey.core.resource import Resource
 from resourcey.core.service import Service
 from resourcey.http.dependency_builder import DependencyBuilder, OpenDependencyBuilder
+from resourcey.http.write_guard import WriteOriginGuard
 from resourcey.triggers.trigger import ResourceBoundTrigger, Trigger
 from resourcey.triggers.trigger_config import TriggerConfig
 from resourcey.triggers.trigger_runner import TriggerRunner
@@ -94,6 +95,10 @@ class TriggeredDependencyBuilder(DependencyBuilder):
     def get_principal_dependency(self) -> Callable[..., Any] | None:
         """Delegated to ``inner`` — triggers are an authorization-neutral concern."""
         return self.inner.get_principal_dependency()
+
+    def get_write_origin_guard(self) -> WriteOriginGuard | None:
+        """Delegated to ``inner``, like the principal: a trigger does not change the credential."""
+        return self.inner.get_write_origin_guard()
 
     def get_service_dependency(self, resource: Resource[Any, Any]) -> Callable[..., Any]:
         """The inner builder's dependency, wrapped in a ``TriggeredService`` when configured.

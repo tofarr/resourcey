@@ -35,6 +35,7 @@ from enum import StrEnum
 from typing import Any
 
 from fastapi import Depends, Request
+from pydantic import Field
 
 from resourcey.auth.auth_api_key import ApiKeyAuthenticator
 from resourcey.auth.auth_authorized_service import AuthorizedService
@@ -42,6 +43,7 @@ from resourcey.auth.auth_policy import DenyAllResolver, PolicyResolver
 from resourcey.auth.auth_principal import (
     PRINCIPAL_CTX_KEY,
     Authenticator,
+    carries_browser_credentials,
     current_principal,
     optional_principal,
     required_principal,
@@ -49,6 +51,7 @@ from resourcey.auth.auth_principal import (
 from resourcey.core.resource import Resource
 from resourcey.core.service import Service
 from resourcey.http.dependency_builder import DependencyBuilder, request_ctx
+from resourcey.http.write_guard import WriteOriginGuard
 
 
 class Posture(StrEnum):
@@ -70,6 +73,14 @@ class AuthorizedDependencyBuilder(DependencyBuilder):
     authenticator: Authenticator = ApiKeyAuthenticator()
     policy_resolver: PolicyResolver = DenyAllResolver()
     posture: Posture = Posture.REQUIRED
+    csrf_allowed_origins: list[str] = Field(default_factory=list)
+    """Origins allowed to start a write when the credential is a cookie.
+
+    Empty means same-origin only. A front-end that is genuinely served from
+    another origin (a different site, or a sibling subdomain) names itself here
+    rather than widening the session cookie to ``SameSite=None``, which would
+    expose every simple request (a ``multipart`` upload, a bodyless POST) as well.
+    """
 
     def with_posture(self, posture: Posture) -> AuthorizedDependencyBuilder:
         """A copy of this builder with only ``posture`` changed.
@@ -89,6 +100,19 @@ class AuthorizedDependencyBuilder(DependencyBuilder):
         if self.posture is Posture.OPTIONAL:
             return optional_principal(self.authenticator)
         return required_principal(self.authenticator)
+
+    def get_write_origin_guard(self) -> WriteOriginGuard | None:
+        """Guard writes whenever a cookie can authenticate them.
+
+        A cookie is ambient, so a request another origin talks the browser into
+        sending is a request made as the victim — and neither ``SameSite`` (which
+        is site-scoped) nor CORS (which never sees a simple request) answers that.
+        An app whose only credential is an API key or a bearer token has no such
+        request to reject, so it gets no guard and keeps its cross-origin clients.
+        """
+        if not carries_browser_credentials(self.authenticator):
+            return None
+        return WriteOriginGuard(allowed_origins=frozenset(self.csrf_allowed_origins))
 
     def get_service_dependency(self, resource: Resource[Any, Any]) -> Callable[..., Any]:
         """Compose authentication, the resource's service, and the policy wrapper.

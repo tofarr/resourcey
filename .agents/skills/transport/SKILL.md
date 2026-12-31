@@ -47,6 +47,8 @@ authentication as well as authorization.
 * `request_ctx(request)` owns the call-scoped mapping on `request.state`
   (key `resourcey_ctx`), shared by every resource in one request — which is what
   makes the storage-ownership rule work.
+* `get_write_origin_guard()` optionally returns a `WriteOriginGuard` the app
+  assembly installs as ASGI middleware (see *Write guards*). Default: `None`.
 
 The seam is **authorization only** — it cannot add or remove routes (that is
 `get_exposed_resource()`'s sole call), and a restrictive posture returns a
@@ -58,6 +60,35 @@ request.
 Builders compose: `AuthorizedDependencyBuilder` (auth + policy) and
 `TriggeredDependencyBuilder` (triggers, wrapping an `inner` builder) both take
 the same slot, and either order is the app's choice.
+
+## Write guards
+
+`src/resourcey/http/write_guard.py` holds the two guards every generated write
+gets; both are structural, because a cookie makes the credential ambient and
+neither `SameSite` nor CORS answers that (site-scoped vs. preflighted-only).
+
+* **`OriginGuardMiddleware`** rejects an unsafe method (`POST` / `PUT` / `PATCH`
+  / `DELETE`) with the `403` error envelope when `Sec-Fetch-Site` is
+  `cross-site`, or when `Origin` names another host. Same-origin needs no
+  configuration; an allowlist covers a genuinely cross-origin front-end.
+  Requests with **neither** header pass — a server or CLI carries no ambient
+  credential — so the guard costs a browser client nothing and never punishes a
+  machine client. Installed by `_install_write_origin_guard` in `app.py`, only
+  when the builder returns one (i.e. a cookie can authenticate the request).
+  Being outermost, it also refuses a cross-origin simple request that CORS would
+  merely have withheld the *response* to.
+* **`require_json_body`** is a dependency on every write route (`create`,
+  `update`, `batch-edit`): `Content-Type` must be `application/json` or a
+  `+json` vendor type, else `400`. It pins "a browser form cannot reach a write"
+  to a stated contract instead of a side effect of FastAPI's body parsing. The
+  `files` upload route is the deliberate `multipart` exception, so a write that
+  *is* a form must be a hand-written route that says so.
+
+Safe methods are reserved for reads: `ACTION_METHODS` (in `routes.py`) mounts
+each action on exactly one method, and none of the writes is on `GET`/`HEAD` —
+`SameSite=Lax` sends the cookie on a cross-site top-level navigation, so a
+mutating `GET` is CSRF-able by a link. `tests/unit/test_write_guards.py` pins
+both the middleware behaviour and the route table.
 
 ## register_routes
 
@@ -97,8 +128,9 @@ The action → shape mapping:
 | `count` | GET | `/{resource}/count` | filter query params | bare integer | 200 |
 | `batch_read` | GET | `/{resource}/batch-read` | repeated `id` params | list of `search_response` | 200 |
 
-`create` maps to `create_response` (not read) so a one-time-reveal field
-survives. Services return DTOs; the transport **projects** them onto the REST
+Every write row above is reached only through `Content-Type: application/json`
+(see *Write guards*). `create` maps to `create_response` (not read) so a
+one-time-reveal field survives. Services return DTOs; the transport **projects** them onto the REST
 model, dropping `MISSING`.
 
 There is no per-resource batch write: `POST /batch-edit` (below) is the only

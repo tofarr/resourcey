@@ -64,6 +64,24 @@ only, encrypted, in `oauth_tokens`; the cookie carries an opaque handle. Our
 session `exp` matches the IdP token's expiry (the provider is authoritative), and
 the browser `Max-Age` is clamped down to it.
 
+### CSRF: the write-origin guard
+
+The session cookie is ambient — the browser attaches it to anything it is told to
+send — so a write another origin talks the browser into making is a write the
+victim makes. Because this app's authenticator is a `CompositeAuthenticator`
+holding a `CookieAuthenticator`, the builder returns a `WriteOriginGuard` and
+`create_app` installs it: an unsafe method whose `Sec-Fetch-Site` is `cross-site`
+(or whose `Origin` names another host) is a `403`, and every generated write
+requires `Content-Type: application/json`. A same-origin browser client needs no
+configuration; a cross-origin front-end would name itself in
+`AuthorizedDependencyBuilder(csrf_allowed_origins=[...])`.
+
+`SameSite` stays `lax` rather than `strict`: `strict` would withhold the
+flow-state cookie on the provider→app callback, which is itself a cross-site
+top-level navigation. `lax` still *sends* the session cookie on such a
+navigation, which is why the guard exists — and why no generated route puts a
+write on `GET`.
+
 ### Ephemeral flow state
 
 `state` and the PKCE verifier are seconds-lived and single-use, so they are

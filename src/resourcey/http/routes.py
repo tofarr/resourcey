@@ -49,6 +49,7 @@ from resourcey.core.service import (
 )
 from resourcey.http.dependency_builder import DependencyBuilder, OpenDependencyBuilder
 from resourcey.http.http_config import RequestLimitsConfig
+from resourcey.http.write_guard import require_json_body
 from resourcey.util.missing import MISSING
 from resourcey.util.naming import humanize, pluralize
 from resourcey.util.search_filter import SEPARATOR, SearchFilter, build_filter
@@ -56,6 +57,23 @@ from resourcey.util.search_filter import SEPARATOR, SearchFilter, build_filter
 T = TypeVar("T", bound=BaseModel)
 
 logger = logging.getLogger(__name__)
+
+ACTION_METHODS: dict[Action, str] = {
+    Action.SEARCH: "GET",
+    Action.COUNT: "GET",
+    Action.BATCH_READ: "GET",
+    Action.READ: "GET",
+    Action.CREATE: "POST",
+    Action.UPDATE: "PATCH",
+    Action.DELETE: "DELETE",
+}
+"""The HTTP method each action is mounted on.
+
+Safe methods are reserved for reads, and only for reads: a cookie authenticator
+attaches the credential to any *top-level navigation*, so a state-changing
+``GET`` can be triggered by a plain link from anywhere. Pinned by
+``tests/unit/test_write_guards.py``.
+"""
 
 
 def register_routes(
@@ -99,6 +117,9 @@ def register_routes(
     # operation; a builder without one (the default) contributes nothing.
     auth_dep = builder.get_principal_dependency()
     route_deps = [Depends(auth_dep)] if auth_dep is not None else None
+    # Writes declare their body contract, so a form encoding is refused with a
+    # stated error rather than by an incidental body-parse failure.
+    write_deps = [*(route_deps or []), Depends(require_json_body)]
     supported = normalize_actions(exposed.get_supported_actions())
     strategy = exposed.get_cache_strategy()
     # Read once here, never per request: a request cap is a deployment setting,
@@ -129,7 +150,7 @@ def register_routes(
         )
     if Action.CREATE in supported:
         _add_create_route(
-            router, path, models, dto_model, service_dep, strategy, resource_name, route_deps
+            router, path, models, dto_model, service_dep, strategy, resource_name, write_deps
         )
     if Action.READ in supported:
         _add_read_route(
@@ -146,7 +167,7 @@ def register_routes(
             service_dep,
             strategy,
             resource_name,
-            route_deps,
+            write_deps,
         )
     if Action.DELETE in supported:
         _add_delete_route(router, path, id_type, service_dep, resource_name, route_deps)
@@ -435,7 +456,7 @@ def _add_create_route(
     _route(
         router,
         path,
-        ["POST"],
+        [ACTION_METHODS[Action.CREATE]],
         handler,
         dependencies=route_deps,
         response_model=models.create_response,
@@ -467,7 +488,7 @@ def _add_read_route(
     _route(
         router,
         f"{path}/{{id}}",
-        ["GET"],
+        [ACTION_METHODS[Action.READ]],
         handler,
         dependencies=route_deps,
         response_model=models.read_response,
@@ -505,7 +526,7 @@ def _add_update_route(
     _route(
         router,
         f"{path}/{{id}}",
-        ["PATCH"],
+        [ACTION_METHODS[Action.UPDATE]],
         handler,
         dependencies=route_deps,
         response_model=models.update_response,
@@ -531,7 +552,7 @@ def _add_delete_route(
     _route(
         router,
         f"{path}/{{id}}",
-        ["DELETE"],
+        [ACTION_METHODS[Action.DELETE]],
         handler,
         dependencies=route_deps,
         status_code=status.HTTP_204_NO_CONTENT,
@@ -625,7 +646,7 @@ def _add_search_route(
     _route(
         router,
         path,
-        ["GET"],
+        [ACTION_METHODS[Action.SEARCH]],
         handler,
         dependencies=route_deps,
         response_model=_search_page_model(models.search_response),
@@ -670,7 +691,7 @@ def _add_count_route(
     _route(
         router,
         f"{path}/count",
-        ["GET"],
+        [ACTION_METHODS[Action.COUNT]],
         handler,
         dependencies=route_deps,
         response_model=int,
@@ -716,7 +737,7 @@ def _add_batch_read_route(
     _route(
         router,
         f"{path}/batch-read",
-        ["GET"],
+        [ACTION_METHODS[Action.BATCH_READ]],
         handler,
         dependencies=route_deps,
         response_model=_list_of(models.search_response),

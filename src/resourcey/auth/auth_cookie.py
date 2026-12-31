@@ -31,7 +31,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, ClassVar
 from uuid import UUID
 
 from fastapi import Request
@@ -77,6 +77,8 @@ class CookieAuthenticator(Authenticator):
     and is enabled. ``allow_no_expiry`` accepts a cookie without ``exp``; off by
     default, because such a cookie never lapses.
     """
+
+    uses_cookies: ClassVar[bool] = True
 
     cookie_name: str = "session"
     encryption_service: EncryptionService | None = None

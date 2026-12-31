@@ -97,7 +97,16 @@ Mints / validates a JWE session cookie whose `sub` is the principal id and whose
 **internal validation threshold** (when to re-check the principal), distinct
 from the browser cookie's `Max-Age`; `refresh_after` is an optional margin
 before it. `SessionCookieConfig` holds the env-driven settings
-(`APP_SESSION_COOKIE_*`).
+(`APP_SESSION_COOKIE_*`); it validates the flag combination at construction (a
+browser silently drops a bad cookie) and **warns** about the two settings that
+widen the CSRF surface: `SameSite=None`, and a `Domain`-scoped name without the
+`__Host-` prefix (any sibling subdomain could then overwrite the session).
+
+`SameSite=Lax` is the default on purpose: `Strict` would suppress the OAuth
+flow-state cookie on the IdP→app callback, which is a cross-site top-level
+navigation. `Lax` still *sends* the session cookie on such a navigation, so the
+cookie alone never protects a state-changing `GET` — see the write-origin guard
+in `AuthorizedDependencyBuilder`.
 
 ### `OAuthAuthenticator` (external IdP)
 
@@ -263,6 +272,7 @@ AuthorizedDependencyBuilder(
     authenticator=ApiKeyAuthenticator(key_resource=...),  # default: fail-closed
     policy_resolver=RolePolicyResolver(...),  # default: DenyAllResolver
     posture=Posture.REQUIRED,  # or Posture.OPTIONAL
+    csrf_allowed_origins=[],  # cookie auth only; empty = same-origin
 )
 ```
 
@@ -271,6 +281,17 @@ AuthorizedDependencyBuilder(
 reads, authenticated writes" expressible. `with_posture(...)` is the one-line
 override. `get_principal_dependency()` returns the strict / lenient dependency
 the transport adds to every route.
+
+`get_write_origin_guard()` returns the transport's CSRF guard whenever the
+authenticator can use a cookie (`Authenticator.uses_cookies` — true for
+`CookieAuthenticator`, and for a `CompositeAuthenticator` containing one), and
+`None` otherwise. An API key or bearer token is chosen per request, not attached
+by the browser, so a cross-origin write with one is not a request the browser
+was tricked into sending and must keep working. `csrf_allowed_origins` is the
+escape hatch for a front-end that really is served from another origin (another
+site, or a sibling subdomain that `SameSite=Lax` does not separate); widening
+the cookie to `SameSite=None` is the wrong lever, because it also exposes CORS
+*simple* requests — a form POST, a `multipart` upload — to the same attack.
 
 ## Simple roles (credential-carried)
 

@@ -15,11 +15,14 @@ This module is part of ``resourcey.auth``; it imports only lower framework layer
 
 from __future__ import annotations
 
+import logging
 from typing import Literal
 
 from pydantic import BaseModel, Field, SecretStr, model_validator
 
 from resourcey.config.config_base import BaseConfig
+
+logger = logging.getLogger(__name__)
 
 
 class ApiKeyConfig(BaseModel):
@@ -90,6 +93,14 @@ class SessionCookieConfig(BaseConfig):
         """
         if self.session_cookie_samesite == "none" and not self.session_cookie_secure:
             raise ValueError("SameSite=None requires session_cookie_secure=True")
+        if self.session_cookie_samesite == "none":
+            logger.warning(
+                "APP_SESSION_COOKIE_SAMESITE=none switches off the browser's SameSite "
+                "protection: every cross-site request carries the session cookie, so a "
+                "multipart upload, a bodyless POST, or a state-changing GET becomes "
+                "CSRF-able. Prefer 'lax'; a genuinely cross-site front-end should name "
+                "itself in AuthorizedDependencyBuilder(csrf_allowed_origins=...) instead."
+            )
         name = self.session_cookie_name
         if name.startswith("__Host-"):
             if not self.session_cookie_secure:
@@ -100,4 +111,13 @@ class SessionCookieConfig(BaseConfig):
                 raise ValueError(f"A __Host- cookie ({name!r}) requires session_cookie_path='/'")
         elif name.startswith("__Secure-") and not self.session_cookie_secure:
             raise ValueError(f"A __Secure- cookie ({name!r}) requires session_cookie_secure=True")
+        if self.session_cookie_domain is not None and not name.startswith("__Host-"):
+            logger.warning(
+                "APP_SESSION_COOKIE_DOMAIN scopes the session cookie (%r) to every "
+                "subdomain of %s, so any sibling subdomain can overwrite it (session "
+                "fixation) as well as borrow it. Use a '__Host-' prefixed name and no "
+                "domain to keep the cookie host-only.",
+                name,
+                self.session_cookie_domain,
+            )
         return self

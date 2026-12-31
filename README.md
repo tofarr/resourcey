@@ -437,6 +437,50 @@ the whole subsystem in one call and `register_oauth_routes` mounts the
 interactive login / callback / refresh flow (BFF session, PKCE). See
 [`examples/07_oauth`](https://github.com/tofarr/resourcey/tree/main/examples/07_oauth).
 
+### CSRF and cookie authentication
+
+A session cookie is an **ambient** credential: the browser attaches it to
+whatever it is told to send, so a request another origin talks the browser into
+making is a request the victim makes — with the victim's roles, and past every
+policy (a `Owner`-scoped create still stamps the victim as owner). `SameSite=Lax`
+(the default) blocks the cross-**site** form POST, but it is site-scoped: two
+subdomains of one registrable domain are same-site, so a neighbour is unaffected.
+A `multipart/form-data` upload or a bodyless POST is also a CORS *simple
+request*, so it never preflights and a CORS allowlist never sees it.
+
+`AuthorizedDependencyBuilder` closes that gap: when its authenticator can use a
+cookie (`Authenticator.uses_cookies`, including one inside a
+`CompositeAuthenticator`), `create_app` / `add_to_app` mount an origin guard
+rejecting an unsafe method whose `Origin` / `Sec-Fetch-Site` says another origin
+started it. Same-origin needs no configuration; a front-end served from another
+origin names itself:
+
+```python
+builder = AuthorizedDependencyBuilder(
+    authenticator=CookieAuthenticator(),
+    policy_resolver=role_resolver,
+    csrf_allowed_origins=["https://app.example.com"],  # empty = same-origin only
+)
+```
+
+A request with neither header (a server, a CLI) passes: it carries no ambient
+credential to borrow. An API-key / bearer app gets no guard, because its
+credential is chosen per request rather than attached by the browser.
+
+Two further rules hold on the generated surface. A write requires
+`Content-Type: application/json` — the `files` upload is the one deliberate
+`multipart` exception — so FastAPI's refusal to decode a form body is a stated
+contract rather than an accident of the pinned version. And safe methods are
+reserved for reads: no action is mounted on `GET`/`HEAD` that changes state,
+because `SameSite=Lax` **does** send the cookie on a cross-site top-level
+navigation, which makes a mutating `GET` CSRF-able by a plain link. Keep that
+true in hand-written routes; nothing can enforce it for you.
+
+Setting `APP_SESSION_COOKIE_SAMESITE=none` now logs a warning when the config
+loads: it switches off the browser's own protection, so the guard above is all
+that remains. `APP_SESSION_COOKIE_DOMAIN` warns too — a `Domain`-scoped,
+unprefixed cookie can be overwritten by any sibling subdomain.
+
 ### Custom policies
 
 Subclassing `Policy` is a supported extension point; no framework change is

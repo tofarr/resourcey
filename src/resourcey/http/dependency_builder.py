@@ -37,6 +37,7 @@ from fastapi import Request
 
 from resourcey.core.resource import Resource
 from resourcey.core.service import Service
+from resourcey.http.write_guard import WriteOriginGuard
 from resourcey.util.models import DiscriminatedUnionMixin
 
 T = TypeVar("T")
@@ -63,6 +64,22 @@ class DependencyBuilder(DiscriminatedUnionMixin, ABC):
         in the OpenAPI operation. It guards the route without becoming a declared
         parameter, and the authenticated result is cached per request, so there is
         no double authentication.
+        """
+        return None
+
+    def get_write_origin_guard(self) -> WriteOriginGuard | None:
+        """Whether the transport should reject writes started by another origin.
+
+        Return a :class:`~resourcey.http.write_guard.WriteOriginGuard` when the
+        app's credential is **ambient** — attached by the browser rather than
+        chosen by the caller — because only then can another origin borrow it.
+        The default is ``None``: a builder that authenticates a caller-chosen
+        credential (an API key, a bearer token) has no cross-origin write problem
+        to solve, and blocking its clients would be a false positive.
+
+        The app decides *how* the cookie is scoped; this decides whether the
+        request may start elsewhere at all, which is the part ``SameSite`` cannot
+        answer for a same-site neighbour or a CORS simple request.
         """
         return None
 
