@@ -58,12 +58,20 @@ def test_public_view_hides_runner_managed_fields() -> None:
 
 
 async def test_openapi_exposes_the_job_details_union(wired: tuple) -> None:
-    """The stored ``JobDetails`` body is documented as its discriminated union."""
+    """The stored ``JobDetails`` body is documented as its discriminated union.
+
+    The mixin's serializer differs from its validation schema, so pydantic emits
+    separate input / output variants: the create request references the input
+    union and every response references the output union.
+    """
     app = wired[2]
     schemas = app.openapi()["components"]["schemas"]
     create_props = schemas["JobViewCreateRequest"]["properties"]
-    assert create_props["job_details"] == {"$ref": "#/components/schemas/JobDetails"}
-    union = schemas["JobDetails"]
+    assert create_props["job_details"] == {"$ref": "#/components/schemas/JobDetails-Input"}
+    assert schemas["JobViewReadResponse"]["properties"]["job_details"] == {
+        "$ref": "#/components/schemas/JobDetails-Output"
+    }
+    union = schemas["JobDetails-Input"]
     assert union["discriminator"]["propertyName"] == "kind"
     referenced = {option["$ref"].rsplit("/", 1)[-1] for option in union["oneOf"]}
-    assert {"EchoJobDetails", "SlowJobDetails", "BoomJobDetails"} <= referenced
+    assert {"EchoJobDetails-Input", "SlowJobDetails-Input", "BoomJobDetails-Input"} <= referenced
