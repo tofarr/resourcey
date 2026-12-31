@@ -945,6 +945,57 @@ async def test_the_route_is_backend_agnostic():
     assert _resource_discriminators(create_app(manifest)) == {"widgets"}
 
 
+def _batch_body_items(spec: dict[str, Any]) -> dict[str, Any]:
+    """The item schema of the ``/batch-edit`` request body."""
+    return spec["paths"]["/batch-edit"]["post"]["requestBody"]["content"]["application/json"][
+        "schema"
+    ]["items"]
+
+
+def _collect_inline_mappings(node: Any, offenders: list[tuple[str, Any]], path: str = "") -> None:
+    """Record every ``discriminator.mapping`` value that is not a string reference."""
+    if isinstance(node, dict):
+        for key, value in node.items():
+            here = f"{path}/{key}"
+            if key == "discriminator" and isinstance(value, dict):
+                mapping = value.get("mapping")
+                if isinstance(mapping, dict):
+                    offenders.extend(
+                        (f"{here}/mapping/{tag}", ref)
+                        for tag, ref in mapping.items()
+                        if not isinstance(ref, str)
+                    )
+            _collect_inline_mappings(value, offenders, here)
+    elif isinstance(node, list):
+        for index, value in enumerate(node):
+            _collect_inline_mappings(value, offenders, f"{path}/{index}")
+
+
+async def test_a_batch_node_documents_as_a_named_schema(client: AsyncClient):
+    """``resource`` maps to ``$ref``s, so a tool can resolve each node union.
+
+    An OpenAPI ``discriminator.mapping`` value must be a schema *reference*.
+    Pydantic emits the inline schema in its place for an anonymous union member,
+    which ReDoc rejects outright -- every ``/redoc`` page of an app with this
+    route failed with ``e.startsWith is not a function``.
+    """
+    items = _batch_body_items((await client.get("/openapi.json")).json())
+    assert items["discriminator"]["mapping"] == {
+        "threads": "#/components/schemas/ThreadsEditNodes",
+        "messages": "#/components/schemas/MessagesEditNodes",
+    }
+    assert sorted(items["oneOf"], key=str) == sorted(
+        ({"$ref": ref} for ref in items["discriminator"]["mapping"].values()), key=str
+    )
+
+
+async def test_no_discriminator_mapping_is_an_inline_schema(client: AsyncClient):
+    """No discriminator anywhere in the document carries a non-string mapping value."""
+    offenders: list[tuple[str, Any]] = []
+    _collect_inline_mappings((await client.get("/openapi.json")).json(), offenders)
+    assert offenders == []
+
+
 def _resource_discriminators(app: FastAPI) -> set[str]:
     """The ``resource`` values the mounted batch body accepts.
 

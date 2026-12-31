@@ -217,6 +217,12 @@ the cap.
 * The body is a **static** two-level discriminated union built at registration:
   `resource` → `kind`. Each resource contributes its own union
   (`_resource_edit_body`), so a `kind` the resource does not declare is a `422`.
+* Each resource's node union is wrapped in a named `*EditNodes` root model. An
+  OpenAPI `discriminator.mapping` value must be a schema *reference*, and
+  pydantic emits the whole inline schema for an anonymous union member — an
+  invalid document that makes ReDoc fail outright (`e.startsWith is not a
+  function`), even though Swagger UI tolerates it. Pinned by
+  `tests/unit/test_batch_routes.py`.
 * Targets are exposed resources that declare at least one write action — the
   gate that replaced the removed `Action.BATCH_EDIT`. A hidden or read-only
   resource contributes nothing, so it is unreachable here.
