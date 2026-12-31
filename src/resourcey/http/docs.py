@@ -11,7 +11,8 @@ is serialised into the page.
 
 from __future__ import annotations
 
-from typing import Literal
+import json
+from typing import Any, Literal
 
 from fastapi import FastAPI, Request
 from fastapi.openapi.docs import (
@@ -67,7 +68,60 @@ def _head_html(theme: DocsTheme, css: str | None) -> str:
     return f"{_theme_script(theme)}<style>{THEME_CSS}{css or ''}</style>"
 
 
-def register_docs(app: FastAPI, *, docs_url: str, theme: DocsTheme, css: str | None = None) -> None:
+def _key_schemes(app: FastAPI) -> list[str]:
+    """Scheme names ``preauthorizeApiKey`` accepts: API keys and bearer/basic.
+
+    OAuth2 is left out on purpose — it needs a redirect flow, not a value.
+    """
+    schemes: dict[str, Any] = app.openapi().get("components", {}).get("securitySchemes", {})
+    return [
+        name
+        for name, scheme in schemes.items()
+        if scheme.get("type") == "apiKey"
+        or (scheme.get("type") == "http" and scheme.get("scheme") in {"bearer", "basic"})
+    ]
+
+
+def _query_auth_script(schemes: list[str]) -> str:
+    """Authorize every key scheme from ``?apikey=``, then drop it from the URL.
+
+    Authorizing is a no-op until Swagger UI has fetched the document that
+    declares the schemes, so this waits for the spec rather than the instance.
+    ``replaceState`` keeps the key out of the address bar and out of the
+    back/forward entry, but it is still in the server's access log, which no
+    client script can undo.
+    """
+    return f"""<script>
+(function () {{
+  var params = new URLSearchParams(location.search);
+  var key = params.get('apikey');
+  if (!key) return;
+  var names = {json.dumps(schemes)};
+  var loaded = function () {{
+    if (typeof ui === 'undefined' || !ui.specSelectors) return false;
+    var spec = ui.specSelectors.specJson();
+    return !!spec && spec.size > 0;
+  }};
+  var apply = function () {{
+    if (!loaded()) {{ setTimeout(apply, 50); return; }}
+    names.forEach(function (name) {{ ui.preauthorizeApiKey(name, key); }});
+    params.delete('apikey');
+    var rest = params.toString();
+    history.replaceState(null, '', location.pathname + (rest ? '?' + rest : '') + location.hash);
+  }};
+  apply();
+}})();
+</script>"""
+
+
+def register_docs(
+    app: FastAPI,
+    *,
+    docs_url: str,
+    theme: DocsTheme,
+    css: str | None = None,
+    query_auth: bool = False,
+) -> None:
     """Replace FastAPI's Swagger UI page with a themed one.
 
     The caller must build ``app`` with ``docs_url=None`` so FastAPI does not
@@ -90,7 +144,12 @@ def register_docs(app: FastAPI, *, docs_url: str, theme: DocsTheme, css: str | N
                 swagger_ui_parameters=app.swagger_ui_parameters,
             ).body
         ).decode()
-        return HTMLResponse(html.replace("</head>", f"{head}</head>"))
+        # The bundle's `const ui` is declared in its last body script, so
+        # anything calling into it has to follow that.
+        body = _query_auth_script(_key_schemes(app)) if query_auth else ""
+        return HTMLResponse(
+            html.replace("</head>", f"{head}</head>").replace("</body>", f"{body}</body>")
+        )
 
     app.add_api_route(docs_url, docs_page, include_in_schema=False, name="swagger_ui_html")
 

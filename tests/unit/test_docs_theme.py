@@ -147,3 +147,57 @@ async def test_the_openapi_document_is_unaffected() -> None:
 
     assert response.status_code == 200
     assert response.json()["info"]["title"]
+
+
+def _with_schemes(app: FastAPI, schemes: dict[str, dict[str, str]]) -> FastAPI:
+    # Generate first: FastAPI discards a schema that was assigned before its
+    # route version was recorded, so the document is mutated after generation.
+    spec = app.openapi()
+    spec.setdefault("components", {})["securitySchemes"] = schemes
+    return app
+
+
+async def test_query_auth_is_off_by_default() -> None:
+    html = await _docs()
+
+    assert "apikey" not in html
+
+
+async def test_query_auth_authorizes_every_key_scheme() -> None:
+    manifest = _manifest()
+    app = _with_schemes(
+        create_app(manifest, swagger_docs_query_auth=True),
+        {
+            "ApiKeyHeader": {"type": "apiKey", "in": "header", "name": "X-API-Key"},
+            "ApiKeyBearer": {"type": "http", "scheme": "bearer"},
+            "Oidc": {"type": "openIdConnect", "openIdConnectUrl": "https://x"},
+            "Oauth": {"type": "oauth2", "flows": {}},
+            "Basic": {"type": "http", "scheme": "basic"},
+        },
+    )
+    async with _client(app, manifest) as client:
+        html = (await client.get("/docs")).text
+
+    assert '"ApiKeyHeader"' in html
+    assert '"ApiKeyBearer"' in html
+    assert '"Basic"' in html
+    # OAuth2 and OIDC need a redirect flow, not a value to preauthorize.
+    assert '"Oauth"' not in html
+    assert '"Oidc"' not in html
+
+
+async def test_query_auth_strips_the_key_from_the_url() -> None:
+    # The address bar and the back/forward entry lose the key even though the
+    # server's access log keeps it.
+    manifest = _manifest()
+    app = create_app(manifest, swagger_docs_query_auth=True)
+    async with _client(app, manifest) as client:
+        html = (await client.get("/docs")).text
+
+    assert "params.delete('apikey')" in html
+    assert "history.replaceState" in html
+
+
+async def test_query_auth_needs_the_page_we_control() -> None:
+    with pytest.raises(ValueError, match="swagger_docs_query_auth"):
+        create_app(_manifest(), swagger_docs_theme=None, swagger_docs_query_auth=True)
