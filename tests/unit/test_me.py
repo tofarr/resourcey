@@ -85,6 +85,7 @@ def _app(
     path: str = "me",
     user_resource: Any | None = None,
     authenticator: Authenticator | None = None,
+    role_resolver: Any | None = None,
 ) -> FastAPI:
     resource = ListResource(users, path="users")
     manifest = _manifest(users)
@@ -104,6 +105,7 @@ def _app(
         app,
         authenticator=authenticator or _authenticator(),
         user_resource=user_resource if user_resource is not None else resource,
+        role_resolver=role_resolver,
         path=path,
     )
     return app
@@ -280,3 +282,49 @@ async def test_external_identity_and_scopes_are_surfaced() -> None:
     assert body["external_id"] == "auth0|abc"
     assert body["kind"] == "user"
     assert body["scopes"] == ["email", "openid"]
+
+
+class _StoreRoles:
+    """A ``RoleResolver`` over a fixed map — the seam, not a mocked route.
+
+    The store-backed implementation (``RbacRoleResolver``) is exercised against
+    real RBAC tables in ``test_rbac.py``; here the point is the route's handling
+    of a resolver's answer.
+    """
+
+    def __init__(self, roles: dict[UUID, frozenset[str]]) -> None:
+        self._roles = roles
+        self.calls: list[UUID | None] = []
+
+    async def roles_for(self, principal: Principal) -> frozenset[str]:
+        self.calls.append(principal.id)
+        return self._roles.get(principal.id, frozenset())  # type: ignore[arg-type]
+
+
+async def test_a_role_resolver_adds_the_roles_the_credential_cannot_carry() -> None:
+    """Issue #235: the store-backed rung's caller is not told it holds no roles.
+
+    The credential's roles are still reported (a combined rung unions both
+    sources), and the resolver is asked exactly once, for the caller's own id.
+    """
+    users = [Profile(id=USER_ID, email="a@example.com")]
+    resolver = _StoreRoles({USER_ID: frozenset({"viewer", "author"})})
+    app = _app(users, role_resolver=resolver)
+    async with app.router.lifespan_context(app):
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as c:
+            body = (await c.get("/me", headers=API_KEY_HEADER)).json()
+    # The config key carries ADMIN; the store adds its two roles.
+    assert body["roles"] == ["ADMIN", "author", "viewer"]
+    assert resolver.calls == [USER_ID]
+
+
+async def test_without_a_role_resolver_the_credential_roles_are_the_answer() -> None:
+    """Backward compatible: no resolver means ``Principal.roles``, unchanged."""
+    users = [Profile(id=USER_ID, email="a@example.com")]
+    app = _app(users)
+    async with app.router.lifespan_context(app):
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as c:
+            body = (await c.get("/me", headers=API_KEY_HEADER)).json()
+    assert body["roles"] == ["ADMIN"]

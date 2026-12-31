@@ -16,7 +16,12 @@
 //      own service, so no client-supplied id can make it return another user, and
 //      the `users` read grant does not gate it;
 //   4. a profile claim is included only when the row carries a non-null value;
-//      an unavailable claim is OMITTED, never present as null.
+//      an unavailable claim is OMITTED, never present as null;
+//   5. the `roles` claim is the caller's EFFECTIVE roles: the credential's, plus
+//      whatever a configured `RoleResolver` adds from the principal's store
+//      (#235). Without a resolver the answer is exactly the credential's, so the
+//      simple-roles rung is unchanged; under the store-backed rung the credential
+//      carries none, so the resolver's answer is what the caller sees.
 //
 // Laws (each is a `run` below):
 //   - absentIsUnauthenticated / invalidIsUnauthenticated: no/an invalid
@@ -31,6 +36,13 @@
 //   - selfOnly: the id read is the caller's own, whatever id the client names.
 //   - notGatedByUsersGrant: the served body is independent of the `users` read
 //     grant.
+//   - noResolverKeepsTheSimpleRolesAnswer: with no resolver, `roles` is the
+//     credential's roles — the pre-#235 behaviour.
+//   - resolverUnionsBothSources: a resolver adds its roles to the credential's.
+//   - storeBackedCallerIsNotToldItHoldsNoRoles: the credential carrying none does
+//     not hide the stored ones.
+//   - reportingNeverInventsARole: the reported set is contained in the union of
+//     the two sources.
 
 module me {
   // The authentication classification, mirroring AuthResult's principal field.
@@ -139,6 +151,47 @@ module me {
     }
 
   // ------------------------------------------------------------------
+  // Roles: the credential's, plus whatever a resolver adds (#235)
+  // ------------------------------------------------------------------
+
+  // What the credential itself carries: the simple-roles rung's answer. Under the
+  // store-backed rung a credential (an API key, a session cookie) carries NONE —
+  // the roles live in the store, not on the credential.
+  pure val credentialRoles: Set[str] = Set("ADMIN")
+  pure val noCredentialRoles: Set[str] = Set()
+
+  // What a store-backed `RoleResolver` answers for the caller.
+  pure val storedRoles: Set[str] = Set("viewer", "author")
+
+  // The body's `roles` claim — the route sorts it for the wire, so the model
+  // carries it as a set. `hasResolver` is whether the app configured a
+  // `RoleResolver`; `None` is the simple-roles rung, which must not change.
+  pure def reportedRoles(credential: Set[str], stored: Set[str], hasResolver: bool): Set[str] =
+    if (hasResolver) credential.union(stored) else credential
+
+  pure def noResolverKeepsTheSimpleRolesAnswer: bool =
+    reportedRoles(credentialRoles, storedRoles, false) == credentialRoles
+
+  pure def resolverUnionsBothSources: bool =
+    // Both sources feed the same authorization decision, so the reported set is
+    // their union — a resolver adds to the credential's roles, never replaces.
+    reportedRoles(credentialRoles, storedRoles, true) ==
+      Set("ADMIN", "viewer", "author")
+
+  pure def storeBackedCallerIsNotToldItHoldsNoRoles: bool =
+    // The regression: reporting the credential's (structurally empty) claim told
+    // a client that a caller with stored roles held none.
+    reportedRoles(noCredentialRoles, Set("viewer"), true) == Set("viewer")
+
+  pure def reportingNeverInventsARole: bool =
+    // Every reported role comes from one of the two sources.
+    Set(true, false).forall(hasResolver =>
+      reportedRoles(noCredentialRoles, storedRoles, hasResolver).forall(role =>
+        storedRoles.contains(role)
+      )
+    )
+
+  // ------------------------------------------------------------------
   // Tests
   // ------------------------------------------------------------------
 
@@ -190,6 +243,15 @@ module me {
     }
   }
 
+  run rolesReportingTest = {
+    all {
+      assert(noResolverKeepsTheSimpleRolesAnswer),
+      assert(resolverUnionsBothSources),
+      assert(storeBackedCallerIsNotToldItHoldsNoRoles),
+      assert(reportingNeverInventsARole),
+    }
+  }
+
   run invariantsHold = {
     all {
       assert(absentIsUnauthenticated),
@@ -202,6 +264,10 @@ module me {
       assert(selfOnly),
       assert(unauthenticatedReadsNothing),
       assert(notGatedByUsersGrant),
+      assert(noResolverKeepsTheSimpleRolesAnswer),
+      assert(resolverUnionsBothSources),
+      assert(storeBackedCallerIsNotToldItHoldsNoRoles),
+      assert(reportingNeverInventsARole),
     }
   }
 }

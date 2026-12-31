@@ -38,6 +38,7 @@ from resourcey.auth.auth_api_key import API_KEY_HEADER_NAME, ApiKeyAuthenticator
 from resourcey.auth.auth_api_key_resource import config_api_key_resource, config_api_key_view
 from resourcey.auth.auth_authorized_dependency import AuthorizedDependencyBuilder
 from resourcey.auth.auth_config import ApiKeyConfig, ApiKeysConfig
+from resourcey.auth.auth_me_routes import register_me_routes
 from resourcey.auth.auth_policy import (
     Acl,
     AllowAll,
@@ -59,7 +60,7 @@ from resourcey.auth.auth_rbac import (
     User,
     policy_to_json,
 )
-from resourcey.auth.auth_rbac_resolver import RbacPolicyResolver
+from resourcey.auth.auth_rbac_resolver import RbacPolicyResolver, rbac_role_resolver
 from resourcey.auth.auth_rbac_store import ACL_MAX_IDS, SqlRbacStore, policy_from_rows
 from resourcey.core.errors import ResourceyConfigError
 from resourcey.core.manifest import Manifest
@@ -242,6 +243,53 @@ async def test_store_groups_for(maker: Any) -> None:
     await _add_user(maker, ALICE, READERS)
     assert await SqlRbacStore(maker).groups_for(ALICE) == frozenset({READERS})
     assert await SqlRbacStore(maker).groups_for(BOB) == frozenset()
+
+
+async def test_store_roles_for(maker: Any) -> None:
+    """``roles_for`` names the roles a user holds, reached through its groups.
+
+    One query, independent of any resource: this is the question ``/me`` asks
+    (issue #235), which the credential cannot answer under the store-backed rung.
+    """
+    await _add_user(maker, ALICE, READERS)
+    await _add_user(maker, BOB, ADMINS)
+    await _grant(
+        maker,
+        user_id=ALICE,
+        group_id=READERS,
+        role_name="reader",
+        resource="rbac-notes",
+        permission=ReadOnly(),
+    )
+    await _grant(
+        maker,
+        user_id=BOB,
+        group_id=ADMINS,
+        role_name="admin",
+        resource="other-resource",
+        permission=AllowAll(),
+    )
+    store = SqlRbacStore(maker)
+    # Roles are not resource-scoped: a role granted on any resource is a role the
+    # principal holds.
+    assert await store.roles_for(ALICE) == frozenset({"reader"})
+    assert await store.roles_for(BOB) == frozenset({"admin"})
+    # No membership, no roles — never an implicit one.
+    assert await store.roles_for(UUID("cccccccc-cccc-cccc-cccc-cccccccccccc")) == frozenset()
+
+
+async def test_store_roles_for_collapses_a_role_reached_twice(maker: Any) -> None:
+    """One role assigned to two groups the user is in yields one entry (SELECT DISTINCT)."""
+    await _add_user(maker, ALICE, READERS)
+    role_id = uuid4()
+    async with maker() as session:
+        session.add(Role(id=role_id, name="reader"))
+        session.add(Group(id=ADMINS, name="g-admins"))
+        session.add(GroupUser(id=uuid4(), group_id=ADMINS, user_id=ALICE))
+        for group_id in (READERS, ADMINS):
+            session.add(GroupRole(id=uuid4(), group_id=group_id, role_id=role_id))
+        await session.commit()
+    assert await SqlRbacStore(maker).roles_for(ALICE) == frozenset({"reader"})
 
 
 async def test_store_warns_on_unknown_kind_and_keeps_the_known_grant(
@@ -732,3 +780,46 @@ def test_permission_column_is_jsonb_on_postgres() -> None:
     column = RolePermission.__table__.c.permission
     assert column.type.compile(dialect=postgresql.dialect()) == "JSONB"
     assert column.type.compile(dialect=sqlite.dialect()) == "JSON"
+
+
+# ---------------------------------------------------------------------------
+# `me` reports the caller's stored roles (issue #235)
+# ---------------------------------------------------------------------------
+
+
+async def test_me_reports_the_stored_roles(maker: async_sessionmaker[AsyncSession]) -> None:
+    """The store-backed rung's ``/me`` reports the roles the store holds.
+
+    ``Principal.roles`` is structurally empty here — an API key carries no roles
+    under this rung — so without a role resolver the body said ``roles: []`` for
+    a caller that has one. The resolver answers for one extra query, through the
+    real ``group_users → group_roles → roles`` join.
+    """
+    await _add_user(maker, ALICE, READERS)
+    await _grant(
+        maker,
+        user_id=ALICE,
+        group_id=READERS,
+        role_name="reader",
+        resource="rbac-notes",
+        permission=ReadOnly(),
+    )
+    store = SqlRbacStore(maker)
+    keys = ApiKeysConfig(
+        api_keys=[ApiKeyConfig(id="k1", key=SecretStr("me-key"), principal_id=str(ALICE))]
+    )
+    inner = config_api_key_resource(keys)
+    authenticator = ApiKeyAuthenticator(key_resource=inner)
+    builder = AuthorizedDependencyBuilder(
+        authenticator=authenticator,
+        policy_resolver=RbacPolicyResolver(store=store),
+    )
+    manifest = Manifest(resources=[config_api_key_view(inner)])
+    app = create_app(manifest, dependency_builder=builder)
+    register_me_routes(app, authenticator=authenticator, role_resolver=rbac_role_resolver(store))
+    async with app.router.lifespan_context(app):
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as c:
+            body = (await c.get("/me", headers={API_KEY_HEADER_NAME: "me-key"})).json()
+    assert body["sub"] == str(ALICE)
+    assert body["roles"] == ["reader"]

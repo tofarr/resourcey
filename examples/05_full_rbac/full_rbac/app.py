@@ -53,7 +53,7 @@ from resourcey.auth.auth_authorized_dependency import AuthorizedDependencyBuilde
 from resourcey.auth.auth_me_routes import register_me_routes
 from resourcey.auth.auth_policy import AllowAll, Owner, ReadOnly
 from resourcey.auth.auth_rbac import User, rbac_resource_paths, rbac_resources
-from resourcey.auth.auth_rbac_resolver import RbacPolicyResolver
+from resourcey.auth.auth_rbac_resolver import RbacPolicyResolver, rbac_role_resolver
 from resourcey.auth.auth_rbac_store import SqlRbacStore
 from resourcey.core.manifest import Manifest
 from resourcey.core.resource import Resource
@@ -105,8 +105,8 @@ def build_auth(
     session_manager: SqlSessionManager,
     *,
     cache_ttl_seconds: float | None = None,
-) -> tuple[AuthorizedDependencyBuilder, Resource[Any, Any]]:
-    """The store-backed RBAC builder plus the exposed key view to register.
+) -> tuple[AuthorizedDependencyBuilder, Resource[Any, Any], SqlRbacStore]:
+    """The store-backed RBAC builder, the exposed key view, and the store.
 
     The builder authenticates with a **stored** API key (bound to its ``user_id``)
     and resolves policies through
@@ -121,6 +121,9 @@ def build_auth(
     ``cache_ttl_seconds`` is the explicit freshness knob: ``None`` (the default)
     resolves the store on **every** request, so a membership change is immediate;
     a positive value bounds staleness (a change is honoured within that window).
+
+    The store is returned because the ``me`` endpoint asks it a second question —
+    which roles the caller holds — that the credential cannot answer here.
     """
     key_inner: Resource[Any, Any] = stored_api_key_resource(session_manager=session_manager)
     user_resource = SqlResource(User, session_manager=session_manager)
@@ -133,7 +136,7 @@ def build_auth(
         authenticator=ApiKeyAuthenticator(key_resource=key_inner, user_resource=user_resource),
         policy_resolver=resolver,
     )
-    return builder, stored_api_key_view(key_inner)
+    return builder, stored_api_key_view(key_inner), store
 
 
 def manager_session_source(manager: SqlSessionManager) -> Any:
@@ -176,7 +179,7 @@ def build_app(
     against the store — including its API keys.
     """
     manager = session_manager or SqlSessionManager(SqlConfig.get_instance())
-    builder, key_view = build_auth(manager, cache_ttl_seconds=cache_ttl_seconds)
+    builder, key_view, store = build_auth(manager, cache_ttl_seconds=cache_ttl_seconds)
 
     resources: list[Resource[Any, Any]] = [
         SqlResource(Thread, session_manager=manager),
@@ -198,9 +201,16 @@ def build_app(
     # The `me` endpoint (issue #150) exposes the authenticated principal in the
     # OIDC UserInfo shape. It reads the caller's own `users` row directly (not
     # through the `users` policy, whose surface here is admin-only), enriching
-    # the body with the stored email / username.
+    # the body with the stored email / username. The credential carries no roles
+    # under this rung, so the store-backed role resolver supplies them (issue
+    # #235) — otherwise `me` would report `roles: []` for a user who has roles.
     me_user_resource = SqlResource(User, session_manager=manager)
-    register_me_routes(app, authenticator=builder.authenticator, user_resource=me_user_resource)
+    register_me_routes(
+        app,
+        authenticator=builder.authenticator,
+        user_resource=me_user_resource,
+        role_resolver=rbac_role_resolver(store),
+    )
     return manifest, app
 
 
