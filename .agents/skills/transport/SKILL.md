@@ -31,9 +31,9 @@ through to `register_routes`.
 `create_app` also tunes the docs page: `swagger_ui_parameters` replaces
 `DEFAULT_SWAGGER_UI_PARAMETERS` (collapsed tags, operation filter, no schema
 section, no "Try it out" click) when supplied, and `swagger_docs_theme`
-(`"light"` / `"dark"` / `"auto"`) plus `swagger_css` hand `/docs` to
-`resourcey.http.docs` for a themed replacement page. The theme is `None` by
-default, which leaves FastAPI's own page alone — see
+(`"auto"` by default, plus `"light"` / `"dark"` / `None`) with `swagger_css`
+hands `/docs` to `resourcey.http.docs` for a themed replacement page. `"auto"`
+follows `prefers-color-scheme`; `None` leaves FastAPI's own page alone — see
 `tests/unit/test_docs_theme.py` for why owning the route is the only way to
 reach Swagger UI's dark palette.
 

@@ -58,7 +58,7 @@ def create_app(
     batch_edit_path: str = DEFAULT_BATCH_PATH,
     batch_edit_max_edits: int | None = None,
     swagger_ui_parameters: Mapping[str, Any] | None = None,
-    swagger_docs_theme: DocsTheme | None = None,
+    swagger_docs_theme: DocsTheme | None = "auto",
     swagger_css: str | None = None,
 ) -> FastAPI:
     """Build a fresh FastAPI app wired to this manifest's lifecycle.
@@ -91,10 +91,10 @@ def create_app(
             UI's own defaults. Build a user-owned app with
             ``FastAPI(swagger_ui_parameters=DEFAULT_SWAGGER_UI_PARAMETERS)`` to
             get the same defaults alongside :func:`add_to_app`.
-        swagger_docs_theme: Theme for the docs page, or ``None`` (the default)
-            to leave FastAPI's own unthemed page in place. ``"auto"`` follows
-            the browser's ``prefers-color-scheme``, ``"dark"`` and ``"light"``
-            force one. Any value here or a ``swagger_css`` hands the page to
+        swagger_docs_theme: Theme for the docs page. ``"auto"`` (the default)
+            follows the browser's ``prefers-color-scheme``, ``"dark"`` and
+            ``"light"`` force one, and ``None`` leaves FastAPI's own unthemed
+            page in place. Anything other than ``None`` hands the page to
             :mod:`resourcey.http.docs`.
         swagger_css: Extra CSS appended after the theme's own styles.
     """

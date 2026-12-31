@@ -50,9 +50,15 @@ async def _docs(**kwargs: object) -> str:
     return response.text
 
 
-async def test_the_default_page_stays_unthemed() -> None:
-    # No theme asked for means FastAPI's own page, untouched.
+async def test_the_page_follows_the_operating_system_by_default() -> None:
     html = await _docs()
+
+    assert "prefers-color-scheme: dark" in html
+    assert "classList.add('dark-mode')" in html
+
+
+async def test_passing_none_leaves_fastapi_s_own_page_alone() -> None:
+    html = await _docs(swagger_docs_theme=None)
 
     assert "dark-mode" not in html
     assert ".swagger-ui .info .title" not in html
@@ -94,11 +100,10 @@ async def test_custom_css_is_appended_after_the_theme() -> None:
     assert html.index(THEME_CSS.splitlines()[0]) < html.index(".swagger-ui .btn{border:0}")
 
 
-async def test_custom_css_alone_hands_over_the_page() -> None:
+async def test_custom_css_alone_still_hands_over_the_page() -> None:
     html = await _docs(swagger_css=".swagger-ui .btn{border:0}")
 
     assert ".swagger-ui .btn{border:0}" in html
-    assert "dark-mode" not in html
 
 
 async def test_an_unknown_theme_is_rejected() -> None:
