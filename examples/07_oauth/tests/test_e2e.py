@@ -373,6 +373,16 @@ class TestInteractiveFlow:
         )
         assert created.status_code == 201, created.text
 
+    async def test_me_answers_over_the_session_cookie(self, flow_client: AsyncClient) -> None:
+        # The cookie is minted with the client row's roles, so `me` reports them
+        # on the BFF path too -- not just for a provider bearer token (#235).
+        login = await flow_client.get("/oauth/login", params={"client": "dev"})
+        state = login.headers["location"].split("state=")[1].split("&")[0]
+        await flow_client.get("/oauth/callback", params={"code": "abc", "state": state})
+        resp = await flow_client.get("/me")
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["roles"] == ["USER"]
+
     async def test_callback_rejects_a_state_mismatch(self, flow_client: AsyncClient) -> None:
         await flow_client.get("/oauth/login", params={"client": "dev"})
         response = await flow_client.get(
