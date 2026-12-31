@@ -3,8 +3,8 @@
 These are **free functions**, not methods on
 :class:`~resourcey.core.manifest.Manifest`, so HTTP construction stays out of
 ``core``. ``create_app`` builds a fresh :class:`~fastapi.FastAPI` wired to the
-manifest's lifespan, its routes, error handlers, optional CORS, and the app's
-OpenAPI title / description.
+manifest's lifespan, its routes, error handlers, optional CORS, the app's
+OpenAPI title / description, and the docs page.
 ``add_to_app`` mounts the same onto a user-owned app and deliberately does
 **not** wire a lifespan — Starlette has a single lifespan slot, so the caller
 composes it explicitly.
@@ -14,7 +14,7 @@ This module imports no code outside the framework.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -24,10 +24,25 @@ from fastapi.middleware.cors import CORSMiddleware
 from resourcey.core.manifest import Manifest
 from resourcey.http.batch_routes import DEFAULT_BATCH_PATH, register_batch_routes
 from resourcey.http.dependency_builder import DependencyBuilder
+from resourcey.http.docs import DOCS_THEMES, DocsTheme, register_docs
 from resourcey.http.routes import register_error_handlers, register_routes
 
 DEFAULT_APP_TITLE = "Resourcey API"
 DEFAULT_APP_VERSION = "0.1.0"
+
+# Swagger UI's own defaults show every operation expanded and every schema, which
+# turns a large generated surface into a long scroll, and gate the request editor
+# behind a "Try it out" click. These four make the page navigable and immediately
+# usable without hiding anything permanently: filter searches operation names,
+# "none" collapses each tag, -1 drops the schemas section, and tryItOutEnabled
+# opens each operation with its fields already editable. Pass
+# ``swagger_ui_parameters`` to change any of them.
+DEFAULT_SWAGGER_UI_PARAMETERS: dict[str, Any] = {
+    "filter": True,
+    "docExpansion": "none",
+    "defaultModelsExpandDepth": -1,
+    "tryItOutEnabled": True,
+}
 
 
 def create_app(
@@ -42,6 +57,9 @@ def create_app(
     batch_edit: bool = True,
     batch_edit_path: str = DEFAULT_BATCH_PATH,
     batch_edit_max_edits: int | None = None,
+    swagger_ui_parameters: Mapping[str, Any] | None = None,
+    swagger_docs_theme: DocsTheme | None = "auto",
+    swagger_css: str | None = None,
 ) -> FastAPI:
     """Build a fresh FastAPI app wired to this manifest's lifecycle.
 
@@ -67,13 +85,46 @@ def create_app(
             reads ``RequestLimitsConfig.max_batch_edits`` — ``APP_MAX_BATCH_EDITS``,
             default 100. A cross-resource batch is the easiest way to turn one
             request into unbounded work, so it is never uncapped.
+        swagger_ui_parameters: Swagger UI options. When given they are used
+            as-is; :data:`DEFAULT_SWAGGER_UI_PARAMETERS` applies only when this
+            is ``None``. An empty mapping is a valid way to ask for Swagger
+            UI's own defaults. Build a user-owned app with
+            ``FastAPI(swagger_ui_parameters=DEFAULT_SWAGGER_UI_PARAMETERS)`` to
+            get the same defaults alongside :func:`add_to_app`.
+        swagger_docs_theme: Theme for the docs page. ``"auto"`` (the default)
+            follows the browser's ``prefers-color-scheme``, ``"dark"`` and
+            ``"light"`` force one, and ``None`` leaves FastAPI's own unthemed
+            page in place. Anything other than ``None`` hands the page to
+            :mod:`resourcey.http.docs`.
+        swagger_css: Extra CSS appended after the theme's own styles.
     """
+    if swagger_docs_theme is not None and swagger_docs_theme not in DOCS_THEMES:
+        raise ValueError(
+            f"swagger_docs_theme must be one of {DOCS_THEMES}, got {swagger_docs_theme!r}"
+        )
+    themed = swagger_docs_theme is not None or swagger_css is not None
+    # Copied so one app mutating its parameters cannot reach another app's.
     app = FastAPI(
         title=title,
         description=description or "",
         version=version,
         lifespan=_lifespan(manifest),
+        docs_url=None if themed else "/docs",
+        swagger_ui_parameters=dict(
+            DEFAULT_SWAGGER_UI_PARAMETERS
+            if swagger_ui_parameters is None
+            else swagger_ui_parameters
+        ),
     )
+    if themed:
+        register_docs(
+            app,
+            docs_url="/docs",
+            theme=swagger_docs_theme or "light",
+            css=swagger_css,
+        )
+        # FastAPI reads this only while building routes; the page above replaced it.
+        app.docs_url = "/docs"
     _configure_cors(app, cors_origins)
     add_to_app(
         manifest,

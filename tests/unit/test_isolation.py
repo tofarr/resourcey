@@ -209,6 +209,7 @@ def test_the_http_files_exist_without_an_init():
         "app.py",
         "batch_routes.py",
         "dependency_builder.py",
+        "docs.py",
         "http_config.py",
         "routes.py",
     }
