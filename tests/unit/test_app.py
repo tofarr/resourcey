@@ -29,7 +29,7 @@ from resourcey.core.errors import InvalidInputError, UnsupportedFilterError
 from resourcey.core.manifest import Manifest
 from resourcey.core.resource import Resource
 from resourcey.core.service import Action, NotFoundError, ServiceError, Update
-from resourcey.http.app import add_to_app, create_app
+from resourcey.http.app import DEFAULT_APP_TITLE, DEFAULT_APP_VERSION, add_to_app, create_app
 from resourcey.http.dependency_builder import (
     DependencyBuilder,
     OpenDependencyBuilder,
@@ -673,6 +673,31 @@ async def test_create_app_tags_override_applies_to_every_resource():
     tags = {tag for ops in spec["paths"].values() for op in ops.values() for tag in op["tags"]}
     assert tags == {"everything"}
     await engine.dispose()
+
+
+def test_create_app_names_and_describes_the_app_in_openapi():
+    """The ``info`` block comes from ``create_app``, not FastAPI's own default."""
+    threads = SqlResource(Thread, session_factory=_dummy_maker())
+    app = create_app(
+        Manifest(resources=[threads]),
+        title="Example Board",
+        description="A board for tests.",
+        version="2.0.0",
+    )
+
+    info = app.openapi()["info"]
+    assert info["title"] == "Example Board"
+    assert info["description"] == "A board for tests."
+    assert info["version"] == "2.0.0"
+
+
+def test_create_app_defaults_the_openapi_title_to_the_framework():
+    """An app that sets no metadata is not left labelled ``FastAPI``."""
+    threads = SqlResource(Thread, session_factory=_dummy_maker())
+    info = create_app(Manifest(resources=[threads])).openapi()["info"]
+    assert info["title"] == DEFAULT_APP_TITLE
+    assert info["version"] == DEFAULT_APP_VERSION
+    assert not info.get("description")
 
 
 async def test_register_routes_narrows_to_supported_actions():

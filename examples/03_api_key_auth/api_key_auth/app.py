@@ -90,6 +90,19 @@ def build_auth(
     return builder, config_api_key_view(key_inner)
 
 
+APP_TITLE = "Resourcey Example 03 — API-Key Authentication"
+APP_DESCRIPTION = """\
+The example 01 message board with every route behind an API key.
+
+Present a key in the `X-API-Key` header or as `Authorization: Bearer <key>` (the
+"Authorize" button accepts either) and the whole API is available; no key, or an
+unknown one, is a `401`.
+
+Keys come from the `APP_API_KEYS_*` environment block, are hashed on load, and
+never reach a table. `GET /me` returns the authenticated principal.
+"""
+
+
 def build_app(
     *,
     session_manager: SqlSessionManager | None = None,
@@ -116,7 +129,12 @@ def build_app(
         ],
         managers=[manager],
     )
-    app = create_app(manifest, dependency_builder=builder)
+    app = create_app(
+        manifest,
+        title=APP_TITLE,
+        description=APP_DESCRIPTION,
+        dependency_builder=builder,
+    )
     # The `me` endpoint (issue #150) exposes the authenticated principal in the
     # OIDC UserInfo shape; this example has no user store, so the body carries
     # only the principal (``sub`` + kind/roles/scopes).

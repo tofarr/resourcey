@@ -75,6 +75,18 @@ from resourcey.triggers.triggered_resource import TriggeredResource
 default_session_manager = SqlSessionManager(SqlConfig.get_instance())
 
 
+APP_TITLE = "Resourcey Example 09 — Realtime"
+APP_DESCRIPTION = """\
+The board with live updates: every successful write publishes a typed event, and
+subscribed WebSocket clients receive it at `/ws`, filtered to the rows the caller
+may read.
+
+The channel is in-process by default and switches to Redis pub/sub with
+`CHANNEL_CLASS`. The AsyncAPI document describing the socket is served at
+`/asyncapi.json`.
+"""
+
+
 def build_app(
     *,
     session_manager: SqlSessionManager | None = None,
@@ -123,7 +135,7 @@ def build_app(
     )
 
     manifest = Manifest(resources=[threads, messages], managers=managers)
-    app = create_app(manifest)
+    app = create_app(manifest, title=APP_TITLE, description=APP_DESCRIPTION)
     add_realtime(app, manifest, channel=resolved_channel, allow_anonymous=True)
     add_asyncapi(app, manifest)
     return manifest, app, resolved_channel

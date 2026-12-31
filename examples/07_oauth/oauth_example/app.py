@@ -100,6 +100,18 @@ ROLE_POLICIES = RolePolicyResolver(
 default_session_manager = SqlSessionManager(SqlConfig.get_instance())
 
 
+APP_TITLE = "Resourcey Example 07 — OAuth / OIDC"
+APP_DESCRIPTION = """\
+A message board that federates authentication to an external identity provider:
+`GET /oauth/login` → `GET /oauth/callback` → `POST /oauth/refresh`. The callback
+verifies the provider's response and mints this app's own session cookie; a
+machine client may instead present the provider's bearer token directly.
+
+Reads are public; a `USER` may create messages and edit only its own. The app
+serves a dev identity provider, so the flow runs with no external setup.
+"""
+
+
 def build_app(
     *,
     session_manager: SqlSessionManager | None = None,
@@ -169,7 +181,12 @@ def build_app(
         user_view(users_inner),
     ]
     manifest = Manifest(resources=resources, managers=managers)
-    app = create_app(manifest, dependency_builder=builder)
+    app = create_app(
+        manifest,
+        title=APP_TITLE,
+        description=APP_DESCRIPTION,
+        dependency_builder=builder,
+    )
     # The interactive flow is mounted after create_app, reading the same client
     # resource. ``http_post`` is injected in tests; production wires the default
     # httpx poster.

@@ -94,6 +94,20 @@ def _resolve_store(store: FileStore, manager: SqlSessionManager) -> FileStore:
     return store
 
 
+APP_TITLE = "Resourcey Example 06 — File Store"
+APP_DESCRIPTION = """\
+A file store where the bytes live in a pluggable medium — local disk, SQL, or
+S3 — and the API owns the upload and the authorization.
+
+`POST /files` is a `multipart/form-data` upload and is the whole create: the
+response is the stored file. `GET /files` and `GET /files/{id}` read its
+metadata, `GET /files/{id}/download` mints a capability URL, and
+`GET /files/{id}/content` serves the bytes themselves.
+
+The medium is selected by `MEDIUM_CLASS` with no code change.
+"""
+
+
 def build_app(
     *,
     dependency_builder: DependencyBuilder | None = None,
@@ -119,7 +133,12 @@ def build_app(
     # ``files`` is deliberately not a manifest resource -- see
     # register_file_routes's docstring.
     manifest = Manifest(resources=[], managers=managers)
-    app = create_app(manifest, dependency_builder=dependency_builder)
+    app = create_app(
+        manifest,
+        title=APP_TITLE,
+        description=APP_DESCRIPTION,
+        dependency_builder=dependency_builder,
+    )
     register_file_routes(
         app, medium, resource=files, dependency_builder=dependency_builder, config=resolved_config
     )
