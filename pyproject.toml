@@ -1,6 +1,6 @@
 [project]
 name = "resourcey"
-version = "0.0.1"
+version = "0.0.2"
 description = "A resource-oriented Python web framework built on FastAPI, SQLAlchemy, and Alembic — progressive enhancement with escape hatches to the underlying stack."
 readme = "README.md"
 requires-python = ">=3.11"
