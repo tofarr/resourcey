@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import inspect
 import logging
+import types
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from email.utils import format_datetime, parsedate_to_datetime
@@ -29,6 +30,7 @@ from pydantic import (
     BaseModel,
     TypeAdapter,
     ValidationError,
+    create_model,
 )
 from sqlalchemy.exc import IntegrityError
 
@@ -436,6 +438,7 @@ def _add_create_route(
         ["POST"],
         handler,
         dependencies=route_deps,
+        response_model=models.create_response,
         status_code=status.HTTP_201_CREATED,
         summary=summary,
         description=description,
@@ -467,6 +470,7 @@ def _add_read_route(
         ["GET"],
         handler,
         dependencies=route_deps,
+        response_model=models.read_response,
         summary=summary,
         description=description,
     )
@@ -504,6 +508,7 @@ def _add_update_route(
         ["PATCH"],
         handler,
         dependencies=route_deps,
+        response_model=models.update_response,
         summary=summary,
         description=description,
     )
@@ -532,6 +537,27 @@ def _add_delete_route(
         status_code=status.HTTP_204_NO_CONTENT,
         summary=summary,
         description=description,
+    )
+
+
+def _list_of(item: Any) -> Any:
+    """``list[item]`` where ``item`` is a class only known at runtime."""
+    return types.GenericAlias(list, item)
+
+
+def _search_page_model(search_response: type[BaseModel]) -> type[BaseModel]:
+    """The search envelope: one page of ``search_response`` plus its cursor metadata.
+
+    :class:`~resourcey.core.service.Page` is the service-layer result, a plain
+    dataclass, so the wire shape is generated here where the search route is
+    registered. The fields mirror :func:`_page_body`.
+    """
+    name = f"{search_response.__name__.removesuffix('Response')}Page"
+    return create_model(
+        name,
+        items=(_list_of(search_response), ...),
+        limit=(int, ...),
+        next_cursor=(str | None, None),
     )
 
 
@@ -602,6 +628,7 @@ def _add_search_route(
         ["GET"],
         handler,
         dependencies=route_deps,
+        response_model=_search_page_model(models.search_response),
         summary=summary,
         description=description,
     )
@@ -646,6 +673,7 @@ def _add_count_route(
         ["GET"],
         handler,
         dependencies=route_deps,
+        response_model=int,
         summary=summary,
         description=description,
     )
@@ -691,6 +719,7 @@ def _add_batch_read_route(
         ["GET"],
         handler,
         dependencies=route_deps,
+        response_model=_list_of(models.search_response),
         summary=summary,
         description=description,
     )
@@ -708,7 +737,11 @@ def _route(
     handler: Callable[..., Any],
     **kwargs: Any,
 ) -> None:
-    """Register a route unless one already exists at path+method (escape hatch)."""
+    """Register a route unless one already exists at path+method (escape hatch).
+
+    ``response_model`` and any other keyword argument are forwarded to
+    ``add_api_route``; with none supplied the route documents no body.
+    """
     existing: set[tuple[str, str]] = set()
     for route in router.routes:
         route_methods = getattr(route, "methods", None) or set()
@@ -717,11 +750,12 @@ def _route(
     if any((path, method) in existing for method in methods):
         return
     dependencies = kwargs.pop("dependencies", None)
+    response_model = kwargs.pop("response_model", None)
     router.add_api_route(
         path,
         handler,
         methods=methods,
-        response_model=None,
+        response_model=response_model,
         dependencies=dependencies,
         **kwargs,
     )

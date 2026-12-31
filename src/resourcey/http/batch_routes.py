@@ -63,7 +63,14 @@ from resourcey.http.http_config import RequestLimitsConfig
 
 # Shared with the singular routes: a batch response is projected and serialised
 # exactly like a single write, so the helpers live there.
-from resourcey.http.routes import _dump, _id_python_type, _project, _route
+from resourcey.http.routes import (
+    _dump,
+    _id_python_type,
+    _json_response,
+    _list_of,
+    _project,
+    _route,
+)
 from resourcey.util.search_filter import SearchFilter
 
 DEFAULT_BATCH_PATH = "/batch-edit"
@@ -134,6 +141,7 @@ def register_batch_routes(
         return router
 
     body = _cross_batch_body(targets)
+    response = _batch_response_body(targets)
     auth_dep = builder.get_principal_dependency()
     route_deps = [Depends(auth_dep)] if auth_dep is not None else None
 
@@ -143,7 +151,7 @@ def register_batch_routes(
             raise InvalidInputError(
                 f"batch-edit accepts at most {cap} edits per request; got {len(edits)}."
             )
-        return await _apply_batch(request, targets, edits, builder)
+        return _json_response(await _apply_batch(request, targets, edits, builder))
 
     handler.__annotations__ = {
         "request": Request,
@@ -156,6 +164,7 @@ def register_batch_routes(
         ["POST"],
         handler,
         dependencies=route_deps,
+        response_model=response,
         summary="Batch edit across resources",
         description=(
             "Apply an ordered list of create / update / delete edits across any exposed "
@@ -280,6 +289,34 @@ def _model_prefix(target: _BatchTarget) -> str:
     and two generated models with one name collide.
     """
     return "".join(part.capitalize() for part in target.name.replace("-", "_").split("_"))
+
+
+def _batch_response_body(targets: dict[str, _BatchTarget]) -> Any:
+    """The aligned result list: one member per resource and edit kind.
+
+    Pinning ``resource`` and ``kind`` to literals tells a client which shape each
+    position carries. ``result`` is that resource's create / update response, or
+    ``null`` for a delete or a miss.
+    """
+    members: list[Any] = []
+    for target in targets.values():
+        for kind, response in (
+            ("Create", target.models.create_response),
+            ("Update", target.models.update_response),
+            ("Delete", type(None)),
+        ):
+            members.append(
+                create_model(
+                    f"{_model_prefix(target)}_{kind}Result",
+                    resource=(Literal[target.name], ...),
+                    kind=(Literal[kind], ...),
+                    result=(response, ...),
+                )
+            )
+    union = members[0]
+    for member in members[1:]:
+        union = union | member
+    return _list_of(union)
 
 
 # ---------------------------------------------------------------------------
