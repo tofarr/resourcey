@@ -82,22 +82,24 @@ def create_app(
             reads ``RequestLimitsConfig.max_batch_edits`` — ``APP_MAX_BATCH_EDITS``,
             default 100. A cross-resource batch is the easiest way to turn one
             request into unbounded work, so it is never uncapped.
-        swagger_ui_parameters: Swagger UI options, merged over
-            :data:`DEFAULT_SWAGGER_UI_PARAMETERS`. Pass individual keys to
-            override them, or a full set to opt out of the tuned defaults.
-            Build a user-owned app with
+        swagger_ui_parameters: Swagger UI options. When given they are used
+            as-is; :data:`DEFAULT_SWAGGER_UI_PARAMETERS` applies only when this
+            is ``None``. An empty mapping is a valid way to ask for Swagger
+            UI's own defaults. Build a user-owned app with
             ``FastAPI(swagger_ui_parameters=DEFAULT_SWAGGER_UI_PARAMETERS)`` to
             get the same defaults alongside :func:`add_to_app`.
     """
+    # Copied so one app mutating its parameters cannot reach another app's.
     app = FastAPI(
         title=title,
         description=description or "",
         version=version,
         lifespan=_lifespan(manifest),
-        swagger_ui_parameters={
-            **DEFAULT_SWAGGER_UI_PARAMETERS,
-            **dict(swagger_ui_parameters or {}),
-        },
+        swagger_ui_parameters=dict(
+            DEFAULT_SWAGGER_UI_PARAMETERS
+            if swagger_ui_parameters is None
+            else swagger_ui_parameters
+        ),
     )
     _configure_cors(app, cors_origins)
     add_to_app(

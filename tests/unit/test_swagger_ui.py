@@ -2,8 +2,9 @@
 
 Every resource contributes a tag and several operations, so Swagger UI's
 out-of-the-box expansion makes ``/docs`` a long scroll. ``create_app`` collapses
-each tag, adds the operation filter, and hides the schemas section; a caller can
-override any of it.
+each tag, adds the operation filter, hides the schemas section and opens each
+operation ready to edit. Supplying ``swagger_ui_parameters`` replaces those
+defaults wholesale.
 """
 
 from __future__ import annotations
@@ -16,11 +17,7 @@ from httpx import ASGITransport, AsyncClient
 from pydantic import BaseModel
 
 from resourcey.core.manifest import Manifest
-from resourcey.http.app import (
-    DEFAULT_SWAGGER_UI_PARAMETERS,
-    add_to_app,
-    create_app,
-)
+from resourcey.http.app import add_to_app, create_app
 from resourcey.list.list_resource import ListResource
 
 
@@ -60,32 +57,25 @@ def test_operations_open_with_their_fields_editable() -> None:
     assert app.swagger_ui_parameters["tryItOutEnabled"] is True
 
 
-def test_a_caller_overrides_one_key_and_keeps_the_rest() -> None:
-    app = create_app(_manifest(), swagger_ui_parameters={"docExpansion": "full"})
+def test_supplied_parameters_replace_the_defaults() -> None:
+    app = create_app(_manifest(), swagger_ui_parameters={"docExpansion": "list"})
 
-    assert app.swagger_ui_parameters == {
-        **DEFAULT_SWAGGER_UI_PARAMETERS,
-        "docExpansion": "full",
-    }
+    assert app.swagger_ui_parameters == {"docExpansion": "list"}
 
 
-def test_a_caller_can_opt_out_of_the_defaults() -> None:
-    app = create_app(
-        _manifest(),
-        swagger_ui_parameters={
-            "filter": False,
-            "docExpansion": "list",
-            "defaultModelsExpandDepth": 2,
-            "tryItOutEnabled": False,
-        },
-    )
+def test_an_empty_mapping_opts_out_of_every_default() -> None:
+    app = create_app(_manifest(), swagger_ui_parameters={})
 
-    assert app.swagger_ui_parameters == {
-        "filter": False,
-        "docExpansion": "list",
-        "defaultModelsExpandDepth": 2,
-        "tryItOutEnabled": False,
-    }
+    assert app.swagger_ui_parameters == {}
+
+
+def test_one_apps_parameters_do_not_reach_another() -> None:
+    first = create_app(_manifest())
+    first.swagger_ui_parameters["filter"] = False
+
+    second = create_app(_manifest())
+
+    assert second.swagger_ui_parameters["filter"] is True
 
 
 def test_add_to_app_leaves_a_user_apps_parameters_alone() -> None:
