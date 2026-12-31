@@ -64,8 +64,9 @@ def _theme_script(theme: DocsTheme) -> str:
     )
 
 
-def _head_html(theme: DocsTheme, css: str | None) -> str:
-    return f"{_theme_script(theme)}<style>{THEME_CSS}{css or ''}</style>"
+def _head_html(theme: DocsTheme, css: str | None, prefill: bool) -> str:
+    route = _prefill_route_script() if prefill else ""
+    return f"{_theme_script(theme)}{route}<style>{THEME_CSS}{css or ''}</style>"
 
 
 def _key_schemes(app: FastAPI) -> list[str]:
@@ -114,6 +115,71 @@ def _query_auth_script(schemes: list[str]) -> str:
 </script>"""
 
 
+def _prefill_route_script() -> str:
+    """Move ``#/Tag/operation?name=value`` parameters into the search string.
+
+    Swagger's router matches the hash against operation ids, so a query inside
+    it never resolves and the operation stays collapsed. This runs in ``<head>``,
+    before the bundle initialises: by the time it reads the hash it is already
+    the bare path, so the deep link expands as it normally would. Doing this
+    after the bundle instead would mean racing its router.
+    """
+    return """<script>
+(function () {
+  var hash = location.hash.replace(/^#/, '');
+  var decoded = hash;
+  try { decoded = decodeURIComponent(hash); } catch (e) {}
+  var cut = decoded.indexOf('?');
+  if (cut < 0) return;
+  var search = location.search.replace(/^\\?/, '');
+  var merged = new URLSearchParams(
+    [search, decoded.slice(cut + 1)].filter(Boolean).join('&'));
+  history.replaceState(
+    null, '', location.pathname + '?' + merged.toString() + '#' + decoded.slice(0, cut));
+})();
+</script>"""
+
+
+def _prefill_fill_script() -> str:
+    """Fill the expanded operation's fields from the parameters in the URL.
+
+    The rows do not exist until the document has loaded and the operation has
+    expanded, so this polls rather than assuming an order.
+    """
+    return """<script>
+(function () {
+  var params = new URLSearchParams(location.search.replace(/^\\?/, ''));
+  if (!params.toString()) return;
+
+  var setValue = function (el, value) {
+    var proto = el.tagName === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype
+      : el.tagName === 'SELECT' ? window.HTMLSelectElement.prototype
+      : window.HTMLInputElement.prototype;
+    // React ignores a plain assignment; the native setter plus an input event
+    // is what reaches its state.
+    Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, value);
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+  };
+
+  var pending = [];
+  params.forEach(function (value, name) { pending.push(name); });
+  var deadline = Date.now() + 15000;
+  var fill = function () {
+    pending = pending.filter(function (name) {
+      var row = document.querySelector('tr[data-param-name="' + name + '"]');
+      var field = row && row.querySelector('input, textarea, select');
+      if (!field) return true;
+      setValue(field, params.get(name));
+      return false;
+    });
+    if (pending.length && Date.now() < deadline) setTimeout(fill, 100);
+  };
+  setTimeout(fill, 100);
+})();
+</script>"""
+
+
 def register_docs(
     app: FastAPI,
     *,
@@ -121,6 +187,7 @@ def register_docs(
     theme: DocsTheme,
     css: str | None = None,
     query_auth: bool = False,
+    prefill: bool = False,
 ) -> None:
     """Replace FastAPI's Swagger UI page with a themed one.
 
@@ -128,7 +195,7 @@ def register_docs(
     register its own page first; this then owns both that route and the OAuth2
     redirect, which FastAPI only registers alongside its own docs page.
     """
-    head = _head_html(theme, css)
+    head = _head_html(theme, css, prefill)
     oauth2_redirect_url = app.swagger_ui_oauth2_redirect_url
 
     async def docs_page(request: Request) -> HTMLResponse:
@@ -146,7 +213,11 @@ def register_docs(
         ).decode()
         # The bundle's `const ui` is declared in its last body script, so
         # anything calling into it has to follow that.
-        body = _query_auth_script(_key_schemes(app)) if query_auth else ""
+        body = ""
+        if query_auth:
+            body += _query_auth_script(_key_schemes(app))
+        if prefill:
+            body += _prefill_fill_script()
         return HTMLResponse(
             html.replace("</head>", f"{head}</head>").replace("</body>", f"{body}</body>")
         )

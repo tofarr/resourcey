@@ -201,3 +201,37 @@ async def test_query_auth_strips_the_key_from_the_url() -> None:
 async def test_query_auth_needs_the_page_we_control() -> None:
     with pytest.raises(ValueError, match="swagger_docs_query_auth"):
         create_app(_manifest(), swagger_docs_theme=None, swagger_docs_query_auth=True)
+
+
+async def test_prefill_is_off_by_default() -> None:
+    assert "data-param-name" not in await _docs()
+
+
+async def test_prefill_normalizes_the_url_before_the_bundle_runs() -> None:
+    # Swagger's router cannot match an operation id containing '?', so the
+    # rewrite has to happen in <head>: after the bundle it would be a race.
+    manifest = _manifest()
+    app = create_app(manifest, swagger_docs_prefill=True)
+    async with _client(app, manifest) as client:
+        html = (await client.get("/docs")).text
+
+    assert "history.replaceState" in html
+    assert html.index("decodeURIComponent") < html.index("</head>")
+
+
+async def test_prefill_fills_parameters_by_name() -> None:
+    manifest = _manifest()
+    app = create_app(manifest, swagger_docs_prefill=True)
+    async with _client(app, manifest) as client:
+        html = (await client.get("/docs")).text
+
+    # The row attribute is what ties a URL parameter to a form field, and the
+    # native setter is what reaches React's state rather than only the DOM.
+    assert 'tr[data-param-name="' in html
+    assert "getOwnPropertyDescriptor" in html
+    assert html.index("data-param-name") > html.index("</head>")
+
+
+async def test_prefill_needs_the_page_we_control() -> None:
+    with pytest.raises(ValueError, match="swagger_docs_prefill"):
+        create_app(_manifest(), swagger_docs_theme=None, swagger_docs_prefill=True)

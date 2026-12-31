@@ -61,6 +61,7 @@ def create_app(
     swagger_docs_theme: DocsTheme | None = "auto",
     swagger_css: str | None = None,
     swagger_docs_query_auth: bool = False,
+    swagger_docs_prefill: bool = False,
 ) -> FastAPI:
     """Build a fresh FastAPI app wired to this manifest's lifecycle.
 
@@ -102,16 +103,19 @@ def create_app(
             API-key and bearer/basic scheme in the document, then strip the
             parameter from the URL. Off by default: the key still reaches the
             server's access log, which no client script can undo.
+        swagger_docs_prefill: Let a deep link carry parameter values, as in
+            ``/docs#/Messages/handler_messages_get?thread_id__eq=1``, and fill
+            the operation's form with them. Off by default.
     """
     if swagger_docs_theme is not None and swagger_docs_theme not in DOCS_THEMES:
         raise ValueError(
             f"swagger_docs_theme must be one of {DOCS_THEMES}, got {swagger_docs_theme!r}"
         )
-    if swagger_docs_query_auth and swagger_docs_theme is None:
+    if (swagger_docs_query_auth or swagger_docs_prefill) and swagger_docs_theme is None:
         raise ValueError(
-            "swagger_docs_query_auth needs a docs theme: the theme is what hands "
-            "/docs to resourcey, and without it there is no page to add the "
-            "script to"
+            "swagger_docs_query_auth and swagger_docs_prefill need a docs theme: the "
+            "theme is what hands /docs to resourcey, and without it there is no page "
+            "to add their scripts to"
         )
     themed = swagger_docs_theme is not None or swagger_css is not None
     # Copied so one app mutating its parameters cannot reach another app's.
@@ -134,6 +138,7 @@ def create_app(
             theme=swagger_docs_theme or "light",
             css=swagger_css,
             query_auth=swagger_docs_query_auth,
+            prefill=swagger_docs_prefill,
         )
         # FastAPI reads this only while building routes; the page above replaced it.
         app.docs_url = "/docs"

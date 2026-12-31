@@ -37,6 +37,25 @@ follows `prefers-color-scheme`; `None` leaves FastAPI's own page alone — see
 `tests/unit/test_docs_theme.py` for why owning the route is the only way to
 reach Swagger UI's dark palette.
 
+Owning the page also makes the URL an input. `swagger_docs_query_auth` lets
+`/docs?apikey=<key>` authorize every `apiKey` and `http` bearer/basic scheme in
+the document (server-side scheme names, not guesses; OAuth2 and OIDC are
+excluded) and then strips the parameter. `swagger_docs_prefill` lets a deep link
+carry parameter values — `/docs#/Messages/handler_messages_get?thread_id__eq=1`
+fills that operation's form. Both are off by default and need a theme, since the
+theme is what makes the page ours.
+
+Two constraints that shaped those scripts, both found the hard way:
+
+* Swagger's router matches the hash against operation ids, so a `?` inside it
+  never resolves and the operation stays collapsed. The rewrite therefore runs
+  in `<head>`, before the bundle initialises; doing it afterwards races the
+  router. Parameter values then live in `location.search`, which also survives a
+  refresh.
+* Assigning `input.value` does not reach React's state. Prefill uses the native
+  prototype setter plus an `input` event, and waits for the rows to exist rather
+  than assuming an order.
+
 ## The DependencyBuilder seam
 
 `DependencyBuilder` (a `DiscriminatedUnionMixin`) declares
