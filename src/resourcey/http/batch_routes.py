@@ -40,6 +40,7 @@ from fastapi import APIRouter, Depends, FastAPI, Request
 from pydantic import (
     BaseModel,
     Field,
+    RootModel,
     WithJsonSchema,
     create_model,
     field_validator,
@@ -146,7 +147,8 @@ def register_batch_routes(
     route_deps = [Depends(auth_dep)] if auth_dep is not None else None
 
     async def handler(request: Request, payload: Any) -> Any:
-        edits = list(payload)
+        # A node arrives as its ``*EditNodes`` root model; the edit itself is its root.
+        edits = [node.root for node in payload]
         if len(edits) > cap:
             raise InvalidInputError(
                 f"batch-edit accepts at most {cap} edits per request; got {len(edits)}."
@@ -248,7 +250,15 @@ def _cross_batch_body(targets: dict[str, _BatchTarget]) -> Any:
 
 
 def _resource_members(target: _BatchTarget) -> Any:
-    """One resource's nested ``kind`` union, tagged with its path segment."""
+    """One resource's nested ``kind`` union, tagged with its path segment.
+
+    The union is wrapped in a named root model rather than left anonymous. A
+    ``discriminator.mapping`` value must be a schema *reference*, and pydantic
+    emits the whole inline schema in its place for an anonymous union member --
+    which is invalid OpenAPI and makes ReDoc fail on the document. Wrapping
+    gives the member a ``$ref``, so the batch body documents as
+    ``resource`` -> ``kind`` on any OpenAPI tool.
+    """
     inner = _resource_edit_body(
         target.models.create_request,
         target.models.update_request,
@@ -273,7 +283,8 @@ def _resource_members(target: _BatchTarget) -> Any:
     result = tagged[0]
     for extra in tagged[1:]:
         result = result | extra
-    return Annotated[result, Field(discriminator="kind")]
+    nodes = RootModel[Annotated[result, Field(discriminator="kind")]]  # type: ignore[valid-type]
+    return create_model(f"{_model_prefix(target)}EditNodes", __base__=nodes)
 
 
 def _union_members(union: Any) -> list[type[BaseModel]]:
