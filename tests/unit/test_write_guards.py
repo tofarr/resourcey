@@ -12,7 +12,9 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import timedelta
 from typing import Any
+from uuid import uuid4
 
 import pytest
 from fastapi import APIRouter
@@ -28,6 +30,7 @@ from resourcey.auth.auth_policy import AllowAllResolver
 from resourcey.auth.auth_principal import Authenticator, CompositeAuthenticator
 from resourcey.core.manifest import Manifest
 from resourcey.core.service import Action
+from resourcey.encryption.encryption_service import get_encryption_service
 from resourcey.http.app import create_app
 from resourcey.http.dependency_builder import DependencyBuilder
 from resourcey.http.routes import ACTION_METHODS, register_routes
@@ -95,6 +98,18 @@ def _cross_site(origin: str = "https://evil.example", site: str = "cross-site") 
     return {"Origin": origin, "Sec-Fetch-Site": site}
 
 
+def _session_token() -> str:
+    """A real session JWE, so a guarded write authenticates as a user."""
+    return get_encryption_service().create_jwe_token(
+        {"sub": str(uuid4())}, expires_in=timedelta(hours=1)
+    )
+
+
+def _with_session(headers: dict[str, str]) -> dict[str, str]:
+    """The same request headers, with the session cookie a logged-in browser sends."""
+    return {**headers, "Cookie": f"session={_session_token()}"}
+
+
 async def _names(client: AsyncClient) -> list[str]:
     page = (await client.get(WRITE_PATH)).json()
     return [item["name"] for item in page["items"]]
@@ -116,7 +131,9 @@ async def test_a_non_browser_write_is_allowed():
 async def test_same_origin_write_is_allowed():
     async with _client(_builder()) as client:
         response = await client.post(
-            WRITE_PATH, json={"name": "page"}, headers=_cross_site("http://test", "same-origin")
+            WRITE_PATH,
+            json={"name": "page"},
+            headers=_with_session(_cross_site("http://test", "same-origin")),
         )
         assert response.status_code == 201
 
@@ -124,7 +141,9 @@ async def test_same_origin_write_is_allowed():
 @pytest.mark.asyncio
 async def test_a_cross_site_write_is_rejected_and_does_not_write():
     async with _client(_builder()) as client:
-        response = await client.post(WRITE_PATH, json={"name": "csrf"}, headers=_cross_site())
+        response = await client.post(
+            WRITE_PATH, json={"name": "csrf"}, headers=_with_session(_cross_site())
+        )
         assert response.status_code == 403
         assert response.json()["error"]["code"] == "forbidden"
         assert await _names(client) == []
@@ -137,7 +156,7 @@ async def test_a_same_site_neighbour_is_rejected():
         response = await client.post(
             WRITE_PATH,
             json={"name": "neighbour"},
-            headers=_cross_site("https://other.example.com", "same-site"),
+            headers=_with_session(_cross_site("https://other.example.com", "same-site")),
         )
         assert response.status_code == 403
 
@@ -147,7 +166,9 @@ async def test_an_origin_without_fetch_metadata_is_checked():
     """Older browsers send ``Origin`` but no ``Sec-Fetch-Site``."""
     async with _client(_builder()) as client:
         response = await client.post(
-            WRITE_PATH, json={"name": "old"}, headers={"Origin": "https://evil.example"}
+            WRITE_PATH,
+            json={"name": "old"},
+            headers=_with_session({"Origin": "https://evil.example"}),
         )
         assert response.status_code == 403
 
@@ -157,10 +178,14 @@ async def test_fetch_metadata_alone_is_enough():
     """A request with no ``Origin`` still declares where it came from."""
     async with _client(_builder()) as client:
         trusted = await client.post(
-            WRITE_PATH, json={"name": "same"}, headers={"Sec-Fetch-Site": "same-origin"}
+            WRITE_PATH,
+            json={"name": "same"},
+            headers=_with_session({"Sec-Fetch-Site": "same-origin"}),
         )
         rejected = await client.post(
-            WRITE_PATH, json={"name": "cross"}, headers={"Sec-Fetch-Site": "cross-site"}
+            WRITE_PATH,
+            json={"name": "cross"},
+            headers=_with_session({"Sec-Fetch-Site": "cross-site"}),
         )
         assert (trusted.status_code, rejected.status_code) == (201, 403)
         assert await _names(client) == ["same"]
@@ -170,7 +195,9 @@ async def test_fetch_metadata_alone_is_enough():
 async def test_an_origin_without_a_scheme_is_not_assumed_trusted():
     """A malformed ``Origin`` falls through to the allowlist rather than matching."""
     async with _client(_builder()) as client:
-        rejected = await client.post(WRITE_PATH, json={"name": "bare"}, headers={"Origin": "test"})
+        rejected = await client.post(
+            WRITE_PATH, json={"name": "bare"}, headers=_with_session({"Origin": "test"})
+        )
         assert rejected.status_code == 403
 
 
@@ -178,14 +205,18 @@ async def test_an_origin_without_a_scheme_is_not_assumed_trusted():
 async def test_an_allowlisted_origin_without_a_scheme_matches_exactly():
     builder = _builder(csrf_allowed_origins=["Test"])
     async with _client(builder) as client:
-        response = await client.post(WRITE_PATH, json={"name": "bare"}, headers={"Origin": "test"})
+        response = await client.post(
+            WRITE_PATH, json={"name": "bare"}, headers=_with_session({"Origin": "test"})
+        )
         assert response.status_code == 201
 
 
 @pytest.mark.asyncio
 async def test_an_opaque_origin_is_rejected():
     async with _client(_builder()) as client:
-        response = await client.post(WRITE_PATH, json={"name": "null"}, headers={"Origin": "null"})
+        response = await client.post(
+            WRITE_PATH, json={"name": "null"}, headers=_with_session({"Origin": "null"})
+        )
         assert response.status_code == 403
 
 
@@ -196,7 +227,7 @@ async def test_an_allowlisted_origin_may_write():
         response = await client.post(
             WRITE_PATH,
             json={"name": "spa"},
-            headers=_cross_site("https://app.example", "cross-site"),
+            headers=_with_session(_cross_site("https://app.example", "cross-site")),
         )
         assert response.status_code == 201
 
@@ -214,11 +245,62 @@ async def test_every_unsafe_method_is_guarded():
         created = await client.post(WRITE_PATH, json={"name": "keep"})
         widget_id = created.json()["id"]
         patch = await client.patch(
-            f"{WRITE_PATH}/{widget_id}", json={"name": "changed"}, headers=_cross_site()
+            f"{WRITE_PATH}/{widget_id}",
+            json={"name": "changed"},
+            headers=_with_session(_cross_site()),
         )
-        delete = await client.delete(f"{WRITE_PATH}/{widget_id}", headers=_cross_site())
+        delete = await client.delete(
+            f"{WRITE_PATH}/{widget_id}", headers=_with_session(_cross_site())
+        )
         assert (patch.status_code, delete.status_code) == (403, 403)
         assert await _names(client) == ["keep"]
+
+
+@pytest.mark.asyncio
+async def test_a_cross_origin_write_without_a_session_cookie_is_allowed():
+    """No session cookie means no borrowed authority: a public route keeps working.
+
+    The guard exists to stop another origin spending the *victim's* authority. A
+    request carrying no session cookie has none to spend, so a cross-origin post
+    to a public route (a webhook, an embedded form) is not the CSRF surface.
+    """
+    async with _client(_builder()) as client:
+        response = await client.post(WRITE_PATH, json={"name": "public"}, headers=_cross_site())
+        assert response.status_code == 201
+        assert await _names(client) == ["public"]
+
+
+@pytest.mark.asyncio
+async def test_a_stale_session_cookie_is_still_guarded():
+    """Presence, not validity: an unreadable cookie still means the browser attached one."""
+    async with _client(_builder()) as client:
+        response = await client.post(
+            WRITE_PATH, json={"name": "csrf"}, headers={**_cross_site(), "Cookie": "session=stale"}
+        )
+        assert response.status_code == 403
+        assert await _names(client) == []
+
+
+@pytest.mark.asyncio
+async def test_a_different_cookie_does_not_trigger_the_guard():
+    """Only the authenticator's own cookies are ambient; an unrelated one is not."""
+    async with _client(_builder()) as client:
+        response = await client.post(
+            WRITE_PATH, json={"name": "other"}, headers={**_cross_site(), "Cookie": "theme=dark"}
+        )
+        assert response.status_code == 201
+
+
+@pytest.mark.asyncio
+async def test_a_rejection_is_logged_with_the_origin_and_host(caplog: pytest.LogCaptureFixture):
+    """A 403 the operator cannot diagnose is its own outage; name the pair."""
+    async with _client(_builder()) as client:
+        with caplog.at_level("WARNING", logger="resourcey.http.write_guard"):
+            await client.post(
+                WRITE_PATH, json={"name": "csrf"}, headers=_with_session(_cross_site())
+            )
+    assert "https://evil.example" in caplog.text
+    assert "test" in caplog.text  # the Host the request actually reached
 
 
 @pytest.mark.asyncio
@@ -227,7 +309,9 @@ async def test_a_cookie_inside_a_composite_is_guarded():
         CompositeAuthenticator(authenticators=[CookieAuthenticator(), ApiKeyAuthenticator()])
     )
     async with _client(builder) as client:
-        response = await client.post(WRITE_PATH, json={"name": "csrf"}, headers=_cross_site())
+        response = await client.post(
+            WRITE_PATH, json={"name": "csrf"}, headers=_with_session(_cross_site())
+        )
         assert response.status_code == 403
 
 
@@ -241,14 +325,35 @@ async def test_an_api_key_app_keeps_its_cross_origin_clients():
 
 
 def test_the_guard_is_only_asked_for_by_cookie_builders():
-    assert _builder(ApiKeyAuthenticator()).get_write_origin_guard() is None
-    assert _builder().get_write_origin_guard() is not None
+    """No cookie names means no middleware, so an API-key app keeps its clients."""
+    assert _builder(ApiKeyAuthenticator()).get_write_origin_policy() == (frozenset(), frozenset())
+    assert _builder().get_write_origin_policy() == (frozenset({"session"}), frozenset())
+
+
+def test_the_builder_passes_the_allowlist_through():
+    names, origins = _builder(
+        csrf_allowed_origins=["https://app.example"]
+    ).get_write_origin_policy()
+    assert (names, origins) == (frozenset({"session"}), frozenset({"https://app.example"}))
 
 
 def test_the_triggered_builder_does_not_shadow_the_guard():
     """Wrapping a cookie builder in triggers must not silently drop its CSRF guard."""
     wrapped = TriggeredDependencyBuilder(inner=_builder())
-    assert wrapped.get_write_origin_guard() is not None
+    assert wrapped.get_write_origin_policy() == (frozenset({"session"}), frozenset())
+
+
+def test_the_guard_names_the_authenticator_s_cookies():
+    """The guard reads the cookie names authentication reads, so the two cannot drift."""
+    assert CookieAuthenticator().session_cookie_names() == frozenset({"session"})
+    assert CookieAuthenticator(cookie_name="__Host-sid").session_cookie_names() == frozenset(
+        {"__Host-sid"}
+    )
+    assert ApiKeyAuthenticator().session_cookie_names() == frozenset()
+    composite = CompositeAuthenticator(
+        authenticators=[ApiKeyAuthenticator(), CookieAuthenticator(cookie_name="a")],
+    )
+    assert composite.session_cookie_names() == frozenset({"a"})
 
 
 @pytest.mark.asyncio
@@ -259,9 +364,28 @@ async def test_non_http_scopes_pass_through():
     async def app(scope: Any, receive: Any, send: Any) -> None:
         seen.append(scope["type"])
 
-    middleware = OriginGuardMiddleware(app, allowed_origins=frozenset())
+    middleware = OriginGuardMiddleware(app, cookie_names=frozenset({"session"}))
     await middleware({"type": "lifespan"}, None, None)
     assert seen == ["lifespan"]
+
+
+@pytest.mark.asyncio
+async def test_a_guard_with_no_cookie_names_blocks_nothing():
+    """With no ambient credential named there is nothing to protect, so it must not block."""
+    seen: list[str] = []
+
+    async def app(scope: Any, receive: Any, send: Any) -> None:
+        seen.append(scope["path"])
+
+    middleware = OriginGuardMiddleware(app, cookie_names=frozenset())
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "path": "/files",
+        "headers": [(b"origin", b"https://evil.example"), (b"cookie", b"session=x")],
+    }
+    await middleware(scope, None, None)
+    assert seen == ["/files"]
 
 
 # ---------------------------------------------------------------------------

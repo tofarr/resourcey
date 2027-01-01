@@ -282,12 +282,15 @@ reads, authenticated writes" expressible. `with_posture(...)` is the one-line
 override. `get_principal_dependency()` returns the strict / lenient dependency
 the transport adds to every route.
 
-`get_write_origin_guard()` returns the transport's CSRF guard whenever the
-authenticator can use a cookie (`Authenticator.uses_cookies` — true for
-`CookieAuthenticator`, and for a `CompositeAuthenticator` containing one), and
-`None` otherwise. An API key or bearer token is chosen per request, not attached
-by the browser, so a cross-origin write with one is not a request the browser
-was tricked into sending and must keep working. `csrf_allowed_origins` is the
+`get_write_origin_policy()` returns `(cookie_names, allowed_origins)` for the
+transport's CSRF guard. `cookie_names` comes from
+`Authenticator.session_cookie_names()` — the cookie a `CookieAuthenticator`
+reads, unioned across a `CompositeAuthenticator`'s children — and is empty for
+an API key or bearer token. Empty names means no middleware is mounted: a
+caller-chosen credential is not attached by the browser, so a cross-origin write
+with one is not a request the browser was tricked into sending and must keep
+working. The names are the same ones authentication reads, so the guard cannot
+drift from it. `csrf_allowed_origins` is the
 escape hatch for a front-end that really is served from another origin (another
 site, or a sibling subdomain that `SameSite=Lax` does not separate); widening
 the cookie to `SameSite=None` is the wrong lever, because it also exposes CORS

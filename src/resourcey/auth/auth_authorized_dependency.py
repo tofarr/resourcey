@@ -43,7 +43,6 @@ from resourcey.auth.auth_policy import DenyAllResolver, PolicyResolver
 from resourcey.auth.auth_principal import (
     PRINCIPAL_CTX_KEY,
     Authenticator,
-    carries_browser_credentials,
     current_principal,
     optional_principal,
     required_principal,
@@ -51,7 +50,6 @@ from resourcey.auth.auth_principal import (
 from resourcey.core.resource import Resource
 from resourcey.core.service import Service
 from resourcey.http.dependency_builder import DependencyBuilder, request_ctx
-from resourcey.http.write_guard import WriteOriginGuard
 
 
 class Posture(StrEnum):
@@ -101,18 +99,20 @@ class AuthorizedDependencyBuilder(DependencyBuilder):
             return optional_principal(self.authenticator)
         return required_principal(self.authenticator)
 
-    def get_write_origin_guard(self) -> WriteOriginGuard | None:
-        """Guard writes whenever a cookie can authenticate them.
+    def get_write_origin_policy(self) -> tuple[frozenset[str], frozenset[str]]:
+        """Guard writes whenever the authenticator's credential can be ambient.
 
-        A cookie is ambient, so a request another origin talks the browser into
-        sending is a request made as the victim — and neither ``SameSite`` (which
-        is site-scoped) nor CORS (which never sees a simple request) answers that.
-        An app whose only credential is an API key or a bearer token has no such
-        request to reject, so it gets no guard and keeps its cross-origin clients.
+        A cookie is attached by the browser, so a request another origin talks the
+        browser into sending is a request made as the victim — and neither
+        ``SameSite`` (which is site-scoped) nor CORS (which never sees a simple
+        request) answers that. The names come from the authenticator that reads
+        them, so the guard can never disagree with authentication about which
+        cookie matters.
         """
-        if not carries_browser_credentials(self.authenticator):
-            return None
-        return WriteOriginGuard(allowed_origins=frozenset(self.csrf_allowed_origins))
+        names = self.authenticator.session_cookie_names()
+        if not names:
+            return frozenset(), frozenset()
+        return names, frozenset(self.csrf_allowed_origins)
 
     def get_service_dependency(self, resource: Resource[Any, Any]) -> Callable[..., Any]:
         """Compose authentication, the resource's service, and the policy wrapper.

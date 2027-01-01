@@ -25,6 +25,7 @@ from resourcey.core.manifest import Manifest
 from resourcey.http.batch_routes import DEFAULT_BATCH_PATH, register_batch_routes
 from resourcey.http.dependency_builder import DependencyBuilder, OpenDependencyBuilder
 from resourcey.http.routes import register_error_handlers, register_routes
+from resourcey.http.write_guard import OriginGuardMiddleware
 
 DEFAULT_APP_TITLE = "Resourcey API"
 DEFAULT_APP_VERSION = "0.1.0"
@@ -134,7 +135,16 @@ def add_to_app(
     app-level cross-resource ``POST /batch-edit``; see :func:`create_app`.
     """
     register_error_handlers(app)
-    _install_write_origin_guard(app, dependency_builder)
+    # A cookie authenticator makes its credential ambient, so the transport guards
+    # writes started elsewhere. A builder with no such credential reports no cookie
+    # names and gets no middleware, keeping its cross-origin clients working.
+    cookie_names, allowed_origins = (
+        dependency_builder if dependency_builder is not None else OpenDependencyBuilder()
+    ).get_write_origin_policy()
+    if cookie_names:
+        app.add_middleware(
+            OriginGuardMiddleware, cookie_names=cookie_names, allowed_origins=allowed_origins
+        )
     for resource in manifest.resources:
         register_routes(
             app, resource, prefix=prefix, dependency_builder=dependency_builder, tags=tags
@@ -149,19 +159,6 @@ def add_to_app(
             max_edits=batch_edit_max_edits,
             tags=tags,
         )
-
-
-def _install_write_origin_guard(app: FastAPI, builder: DependencyBuilder | None) -> None:
-    """Mount the builder's write-origin guard, when the builder asks for one.
-
-    A builder only returns one for an ambient credential (see
-    :meth:`DependencyBuilder.get_write_origin_guard`), so an API-key or bearer app
-    keeps accepting its clients' cross-origin writes.
-    """
-    resolved = builder if builder is not None else OpenDependencyBuilder()
-    guard = resolved.get_write_origin_guard()
-    if guard is not None:
-        guard.install(app)
 
 
 def _lifespan(manifest: Manifest) -> Callable[[FastAPI], Any]:

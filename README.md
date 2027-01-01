@@ -448,12 +448,14 @@ subdomains of one registrable domain are same-site, so a neighbour is unaffected
 A `multipart/form-data` upload or a bodyless POST is also a CORS *simple
 request*, so it never preflights and a CORS allowlist never sees it.
 
-`AuthorizedDependencyBuilder` closes that gap: when its authenticator can use a
-cookie (`Authenticator.uses_cookies`, including one inside a
+`AuthorizedDependencyBuilder` closes that gap: when its authenticator reads a
+session cookie (`Authenticator.session_cookie_names()`, including one inside a
 `CompositeAuthenticator`), `create_app` / `add_to_app` mount an origin guard
 rejecting an unsafe method whose `Origin` / `Sec-Fetch-Site` says another origin
-started it. Same-origin needs no configuration; a front-end served from another
-origin names itself:
+started it. The guard acts only on a request that actually carries that cookie —
+a credential the browser attached is the only thing another origin can borrow —
+so a server, a CLI, and a genuinely public route all keep working. Same-origin
+needs no configuration; a front-end served from another origin names itself:
 
 ```python
 builder = AuthorizedDependencyBuilder(

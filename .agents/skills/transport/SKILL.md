@@ -47,8 +47,9 @@ authentication as well as authorization.
 * `request_ctx(request)` owns the call-scoped mapping on `request.state`
   (key `resourcey_ctx`), shared by every resource in one request — which is what
   makes the storage-ownership rule work.
-* `get_write_origin_guard()` optionally returns a `WriteOriginGuard` the app
-  assembly installs as ASGI middleware (see *Write guards*). Default: `None`.
+* `get_write_origin_policy()` returns `(cookie_names, allowed_origins)`; the app
+  assembly mounts `OriginGuardMiddleware` when `cookie_names` is non-empty (see
+  *Write guards*). Default: `(frozenset(), frozenset())` — no middleware.
 
 The seam is **authorization only** — it cannot add or remove routes (that is
 `get_exposed_resource()`'s sole call), and a restrictive posture returns a
@@ -70,13 +71,16 @@ neither `SameSite` nor CORS answers that (site-scoped vs. preflighted-only).
 * **`OriginGuardMiddleware`** rejects an unsafe method (`POST` / `PUT` / `PATCH`
   / `DELETE`) with the `403` error envelope when `Sec-Fetch-Site` is
   `cross-site`, or when `Origin` names another host. Same-origin needs no
-  configuration; an allowlist covers a genuinely cross-origin front-end.
-  Requests with **neither** header pass — a server or CLI carries no ambient
-  credential — so the guard costs a browser client nothing and never punishes a
-  machine client. Installed by `_install_write_origin_guard` in `app.py`, only
-  when the builder returns one (i.e. a cookie can authenticate the request).
-  Being outermost, it also refuses a cross-origin simple request that CORS would
-  merely have withheld the *response* to.
+  configuration; an allowlist covers a genuinely cross-origin front-end. It
+  acts **only on a request carrying the app's session cookie**: a credential the
+  browser attached is the only thing another origin can borrow, so a request
+  without one has no borrowed authority and passes — a machine client, and a
+  public route that never authenticates, both keep working. Presence is checked,
+  not validity (a stale cookie still means the browser attached one). Mounted in
+  `add_to_app` only when `get_write_origin_policy()` names a cookie. Being
+  outermost, it also refuses a cross-origin simple request that CORS would
+  merely have withheld the *response* to, and it logs the offending `Origin` /
+  `Host` pair, because the usual cause is a proxy that rewrites `Host`.
 * **`require_json_body`** is a dependency on every write route (`create`,
   `update`, `batch-edit`): `Content-Type` must be `application/json` or a
   `+json` vendor type, else `400`. It pins "a browser form cannot reach a write"

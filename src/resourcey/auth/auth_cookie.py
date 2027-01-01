@@ -31,7 +31,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
-from typing import Any, ClassVar
+from typing import Any
 from uuid import UUID
 
 from fastapi import Request
@@ -78,8 +78,6 @@ class CookieAuthenticator(Authenticator):
     default, because such a cookie never lapses.
     """
 
-    uses_cookies: ClassVar[bool] = True
-
     cookie_name: str = "session"
     encryption_service: EncryptionService | None = None
     refresh_after: timedelta | None = None
@@ -87,6 +85,10 @@ class CookieAuthenticator(Authenticator):
     allow_no_expiry: bool = False
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    def session_cookie_names(self) -> frozenset[str]:
+        """The configured cookie: a request carrying it holds ambient authority."""
+        return frozenset({self.cookie_name})
 
     def _service(self) -> EncryptionService:
         if self.encryption_service is not None:

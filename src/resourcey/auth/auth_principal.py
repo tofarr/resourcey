@@ -35,7 +35,7 @@ import uuid
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable, Iterable
 from enum import StrEnum
-from typing import Any, ClassVar
+from typing import Any
 
 from fastapi import Depends, HTTPException, Request, status
 from pydantic import BaseModel, ConfigDict, Field
@@ -147,14 +147,17 @@ class Authenticator(DiscriminatedUnionMixin, ABC):
     caches the result on the request so several consumers authenticate once.
     """
 
-    uses_cookies: ClassVar[bool] = False
-    """Whether the browser attaches this credential by itself.
+    def session_cookie_names(self) -> frozenset[str]:
+        """The cookies whose presence makes this credential *ambient*.
 
-    An ambient credential is the only kind another origin can borrow, so the
-    transport's write-origin guard keys off this (see
-    :func:`carries_browser_credentials`). A caller-chosen credential — an API
-    key, a bearer token — is not ambient and must not be guarded.
-    """
+        Empty for a caller-chosen credential (an API key, a bearer token), which
+        the browser never attaches by itself and so another origin cannot borrow.
+        A cookie authenticator names its cookie; a
+        :class:`CompositeAuthenticator` unions its children's. The transport's
+        write-origin guard keys off this, so an app whose only credential is
+        caller-chosen keeps its cross-origin clients.
+        """
+        return frozenset()
 
     @abstractmethod
     async def authenticate(self, request: Request) -> AuthResult:
@@ -193,6 +196,10 @@ class CompositeAuthenticator(Authenticator):
 
     authenticators: list[Authenticator] = Field(default_factory=list)
 
+    def session_cookie_names(self) -> frozenset[str]:
+        """Every child's cookies: any one of them can carry the request's authority."""
+        return frozenset().union(*(child.session_cookie_names() for child in self.authenticators))
+
     async def authenticate(self, request: Request) -> AuthResult:
         results = [
             await authenticator.authenticate(request) for authenticator in self.authenticators
@@ -226,19 +233,6 @@ class CompositeAuthenticator(Authenticator):
         dependency.__signature__ = inspect.Signature(parameters=parameters)  # type: ignore[attr-defined]
         dependency.__name__ = "composite_authenticator_dependency"
         return dependency
-
-
-def carries_browser_credentials(authenticator: Authenticator) -> bool:
-    """Whether ``authenticator`` can authenticate with a credential the browser attaches.
-
-    True for a cookie authenticator, including one inside a
-    :class:`CompositeAuthenticator`, so an app mixing a cookie with a bearer token
-    still gets the transport's write-origin guard. A caller-chosen credential
-    (an API key, a bearer token) is never ambient, so a lone one is unguarded.
-    """
-    if isinstance(authenticator, CompositeAuthenticator):
-        return any(carries_browser_credentials(child) for child in authenticator.authenticators)
-    return authenticator.uses_cookies
 
 
 def _combine(results: Iterable[AuthResult]) -> AuthResult:

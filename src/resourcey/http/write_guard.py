@@ -11,21 +11,27 @@ so a CORS allowlist never sees it either.
 :class:`OriginGuardMiddleware` is the missing control. It rejects an unsafe
 method whose ``Origin`` / ``Sec-Fetch-Site`` says the request was started by
 another origin, so it covers the same-site neighbour, the simple request, and
-``SameSite=None`` in one place. It is deliberately credential-agnostic: the
-builder decides whether an app needs it (see
-:meth:`~resourcey.http.dependency_builder.DependencyBuilder.get_write_origin_guard`),
-because only the caller knows whether its credential is ambient.
+``SameSite=None`` in one place. It acts only on a request that carries one of the
+app's session cookies: a credential the browser attaches is the only thing
+another origin can borrow, so a request without one has no borrowed authority to
+abuse — a server-to-server call, a CLI, and a genuinely public route all keep
+working.
 
 The rules, in order:
 
 * a safe method (``GET`` / ``HEAD`` / ``OPTIONS`` / ``TRACE``) always passes —
   reads are not the CSRF surface, and a preflight must reach the CORS middleware;
+* a request carrying no session cookie passes: nothing ambient was attached;
 * a request carrying neither ``Origin`` nor ``Sec-Fetch-Site`` passes: it was not
   started by a browser (a server, a CLI), so there is no ambient credential for
   an attacker to borrow;
 * otherwise the request is trusted only when ``Origin`` names this host or an
   explicitly allowed origin (``"null"`` must be allowed by name, because a
   sandboxed iframe and a ``file://`` page both send it).
+
+A rejection is logged with the offending ``Origin`` / ``Host`` pair, because the
+cause is usually a deployment detail — a proxy that rewrites ``Host``, a front-end
+that moved — and a bare ``403`` gives the operator nothing to go on.
 
 :func:`require_json_body` is the second half: a generated write route accepts
 ``application/json`` and nothing else. It turns FastAPI's incidental refusal to
@@ -38,15 +44,16 @@ framework.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import logging
 
 from fastapi import Request
 from fastapi.responses import JSONResponse
-from starlette.applications import Starlette
 from starlette.datastructures import Headers
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from resourcey.core.errors import InvalidInputError
+
+logger = logging.getLogger(__name__)
 
 SAFE_METHODS: frozenset[str] = frozenset({"GET", "HEAD", "OPTIONS", "TRACE"})
 """Methods that must never change state, and so are never origin-guarded."""
@@ -63,16 +70,25 @@ _CSRF_REJECTION = "Cross-origin write rejected: state-changing requests must com
 
 
 class OriginGuardMiddleware:
-    """Reject an unsafe method whose ``Origin`` / ``Sec-Fetch-Site`` is another origin.
+    """Reject an unsafe method that another origin started with the session cookie.
 
-    ``allowed_origins`` names the origins a legitimate cross-origin front-end
-    uses (``"https://app.example.com"``). Comparing against the request's own
-    ``Host`` handles the common case without configuration; the allowlist is for
-    a front-end that genuinely lives on another site.
+    ``cookie_names`` is what makes the credential ambient — the names the app's
+    authenticator actually reads, so the guard cannot disagree with authentication
+    about which cookie carries authority. ``allowed_origins`` names the origins a
+    legitimate cross-origin front-end uses (``"https://app.example.com"``);
+    comparing against the request's own ``Host`` handles the common case without
+    configuration.
     """
 
-    def __init__(self, app: ASGIApp, *, allowed_origins: frozenset[str] = frozenset()) -> None:
+    def __init__(
+        self,
+        app: ASGIApp,
+        *,
+        cookie_names: frozenset[str] = frozenset(),
+        allowed_origins: frozenset[str] = frozenset(),
+    ) -> None:
         self.app = app
+        self.cookie_names = frozenset(cookie_names)
         self.allowed_origins = frozenset(_normalize_origin(origin) for origin in allowed_origins)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
@@ -80,9 +96,22 @@ class OriginGuardMiddleware:
             await self.app(scope, receive, send)
             return
         headers = Headers(scope=scope)
+        if not _carries_session_cookie(headers, self.cookie_names):
+            await self.app(scope, receive, send)
+            return
         if _write_is_trusted(headers, self.allowed_origins):
             await self.app(scope, receive, send)
             return
+        logger.warning(
+            "Rejected a cross-origin %s %s: Origin=%r Host=%r Sec-Fetch-Site=%r. "
+            "Add the origin to csrf_allowed_origins, or check that the proxy "
+            "preserves the Host header.",
+            scope["method"],
+            scope.get("path", ""),
+            headers.get("origin"),
+            headers.get("host"),
+            headers.get("sec-fetch-site"),
+        )
         response = JSONResponse(
             content={"error": {"code": "forbidden", "message": _CSRF_REJECTION}},
             status_code=403,
@@ -90,20 +119,20 @@ class OriginGuardMiddleware:
         await response(scope, receive, send)
 
 
-@dataclass(frozen=True)
-class WriteOriginGuard:
-    """The write-origin policy a builder hands to the transport.
+def _carries_session_cookie(headers: Headers, cookie_names: frozenset[str]) -> bool:
+    """Whether the request carries one of ``cookie_names``.
 
-    ``allowed_origins`` is empty by default: same-origin only. An app with a
-    cross-origin front-end names that front-end explicitly rather than widening
-    the cookie's ``SameSite``, which would also expose every simple request.
+    Presence, not validity: an expired or tampered cookie still means the browser
+    attached an ambient credential to this request, and an invalid one fails
+    authentication on its own. Checking presence keeps the guard off requests that
+    have no borrowed authority to abuse.
     """
-
-    allowed_origins: frozenset[str] = frozenset()
-
-    def install(self, app: Starlette) -> None:
-        """Mount the middleware on ``app``. Must run before the app starts serving."""
-        app.add_middleware(OriginGuardMiddleware, allowed_origins=self.allowed_origins)
+    if not cookie_names:
+        return False
+    raw = headers.get("cookie")
+    if raw is None:
+        return False
+    return any(part.strip().partition("=")[0] in cookie_names for part in raw.split(";"))
 
 
 def require_json_body(request: Request) -> None:

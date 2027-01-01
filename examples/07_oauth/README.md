@@ -69,10 +69,11 @@ the browser `Max-Age` is clamped down to it.
 The session cookie is ambient — the browser attaches it to anything it is told to
 send — so a write another origin talks the browser into making is a write the
 victim makes. Because this app's authenticator is a `CompositeAuthenticator`
-holding a `CookieAuthenticator`, the builder returns a `WriteOriginGuard` and
-`create_app` installs it: an unsafe method whose `Sec-Fetch-Site` is `cross-site`
-(or whose `Origin` names another host) is a `403`, and every generated write
-requires `Content-Type: application/json`. A same-origin browser client needs no
+holding a `CookieAuthenticator`, the builder reports the session cookie name and
+`create_app` mounts `OriginGuardMiddleware`: an unsafe method that carries that
+cookie and whose `Sec-Fetch-Site` is `cross-site` (or whose `Origin` names
+another host) is a `403`, and every generated write requires
+`Content-Type: application/json`. A same-origin browser client needs no
 configuration; a cross-origin front-end would name itself in
 `AuthorizedDependencyBuilder(csrf_allowed_origins=[...])`.
 
