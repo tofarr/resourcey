@@ -1,4 +1,4 @@
-"""Cross-origin write-guard tests (issue #131 follow-up).
+"""Cross-origin write-guard tests.
 
 A session cookie is an ambient credential, so a state-changing request another
 origin talks the victim's browser into sending would run with the victim's
