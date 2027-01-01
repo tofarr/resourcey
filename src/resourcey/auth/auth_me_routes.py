@@ -27,7 +27,8 @@ because that is a product rule the app applies when it writes the row.
 
 ``picture`` is the exception: OIDC requires an absolute URL and the framework has
 no public base-URL concept, so ``register_me_routes`` takes an optional
-``picture_url_for(row) -> str | None`` callable. No callable, no claim.
+``picture_url_for(row) -> str | None`` callable (sync or async). No callable, no
+claim.
 
 **Roles.** ``roles`` is the caller's **effective** roles. Under the
 credential-carried (simple-roles) rung that is ``Principal.roles``, and passing
@@ -51,7 +52,8 @@ This module is part of ``resourcey.auth``; it imports only lower framework layer
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import inspect
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from fastapi import APIRouter, Depends, FastAPI, status
@@ -70,8 +72,9 @@ from resourcey.util.missing import MISSING
 DEFAULT_ME_PATH = "me"
 
 #: An app-supplied ``picture`` claim builder: the caller's own row -> absolute URL
-#: (or ``None`` to omit the claim).
-PictureUrlFor = Callable[[Any], str | None]
+#: (or ``None`` to omit the claim). May be sync or async — building a URL often
+#: needs I/O (a presigned object URL), so both are supported.
+PictureUrlFor = Callable[[Any], Awaitable[str | None] | str | None]
 
 # Claim -> the column behind it. A claim whose column is absent from the row (or
 # ``None``) is omitted. ``name`` is the *stored* ``display_name``: "first + last,
@@ -114,8 +117,9 @@ def register_me_routes(
     ``picture_url_for`` is the one claim the framework cannot build itself: an
     OIDC ``picture`` must be an **absolute** URL and the framework has no public
     base-URL concept. The callable receives the caller's own row (so it can read
-    ``avatar_file_key``) and returns the URL, or ``None`` to omit the claim. With
-    no callable the claim is never emitted — never guessed.
+    ``avatar_file_key``) and returns the URL, or ``None`` to omit the claim. It
+    may be sync or async. With no callable the claim is never emitted — never
+    guessed.
     """
     dependency = required_principal(authenticator)
     router = APIRouter(tags=["Auth"])
@@ -189,6 +193,8 @@ async def _profile_claims(
     claims.update(_verified_claims(row))
     if picture_url_for is not None:
         url = picture_url_for(row)
+        if inspect.isawaitable(url):
+            url = await url
         if url is not None:
             claims["picture"] = url
     return claims

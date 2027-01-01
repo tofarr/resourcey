@@ -33,8 +33,9 @@ def upgrade() -> None:
     sa.PrimaryKeyConstraint('id'),
     sa.UniqueConstraint('user_id', 'role_id', name='uq_user_role')
     )
+    # ``uq_user_role`` already indexes ``user_id`` as its leading column, so only
+    # the ``role_id`` lookup needs an index of its own.
     op.create_index(op.f('ix_user_roles_role_id'), 'user_roles', ['role_id'], unique=False)
-    op.create_index(op.f('ix_user_roles_user_id'), 'user_roles', ['user_id'], unique=False)
     op.add_column('users', sa.Column('first_name', sa.String(length=128), nullable=True))
     op.add_column('users', sa.Column('last_name', sa.String(length=128), nullable=True))
     op.add_column('users', sa.Column('display_name', sa.String(length=256), nullable=True))
@@ -53,7 +54,6 @@ def downgrade() -> None:
     op.drop_column('users', 'display_name')
     op.drop_column('users', 'last_name')
     op.drop_column('users', 'first_name')
-    op.drop_index(op.f('ix_user_roles_user_id'), table_name='user_roles')
     op.drop_index(op.f('ix_user_roles_role_id'), table_name='user_roles')
     op.drop_table('user_roles')
     # ### end Alembic commands ###

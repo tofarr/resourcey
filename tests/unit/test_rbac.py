@@ -1084,3 +1084,17 @@ async def test_user_roles_is_served_filterable_and_policy_gated(
                 headers=admin,
             )
             assert duplicate.status_code == 409
+            # `granted_by` is an audit trail, so the request cannot set it: the
+            # client's value is dropped and the app stamps it when it writes.
+            granted = await client.post(
+                "/user-roles",
+                json={
+                    "user_id": str(ALICE),
+                    "role_id": str(admin_role_id),
+                    "granted_by": str(CAROL),
+                },
+                headers=admin,
+            )
+            assert granted.status_code == 201, granted.json()
+            assert granted.json()["user_id"] == str(ALICE)
+            assert granted.json()["granted_by"] is None

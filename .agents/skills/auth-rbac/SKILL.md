@@ -336,15 +336,21 @@ Three modules, all model-first:
   name + a JSON-serialized `Policy`), and `ResourceAcl` (the materialized
   per-object grant, keyed by `(principal_id, resource_name)`). `RBAC_MODELS` and
   `rbac_resources(...)` expose the whole set as ordinary `SqlResource`s so it can
-  be seeded / administered over REST.
+  be seeded / administered over REST. `UserRole` declares an explicit `DtoField`
+  on `user_id` (the owner-name convention would otherwise drop the grant's
+  *subject* from the create request, making a grant impossible to POST) and
+  keeps `granted_by` out of both requests — it is an audit trail the app stamps
+  (see the `backends` skill on owner-named columns).
 * `auth_rbac_store.py` — `RbacStore` (the read seam: `policies_for`,
   `groups_for`, `roles_for`, `acl_ids`, `acl_id_subquery`) and `SqlRbacStore`.
   **Two grant routes, one union** (`held_role_ids`): a role reaches a user
   through `group_users → group_roles` *or* through `user_roles` directly, and
   every resolution sees both — a query reading one route only would silently drop
-  the other's grants. `roles_for` answers "which roles does this user hold?" over
-  that union with `SELECT DISTINCT`; it is resource-independent, because a role's
-  *permissions* are resource-scoped but its membership is not. Resolution
+  the other's grants. `held_role_ids` is a `UNION` (not `UNION ALL`), so a role
+  held both ways appears once and the callers need no `DISTINCT` of their own.
+  `roles_for` answers "which roles does this user hold?" over that union; it is
+  resource-independent, because a role's *permissions* are resource-scoped but
+  its membership is not. Resolution
   **collapses at the store**: the role ids are one `UNION`, the permissions are
   filtered to the target resource, and `SELECT DISTINCT` so roles sharing a
   policy collapse. The session source is an `async_sessionmaker` or a zero-arg
@@ -396,7 +402,8 @@ product rule the app applies when it writes the row). `email_verified` is the
 boolean a set `email_verified_at` asserts (`VERIFIED_AT_CLAIM_MAP`). `picture` is
 the one claim that cannot be built here — it must be an **absolute** URL and the
 framework has no public base-URL concept — so `register_me_routes` takes an
-optional `picture_url_for(row) -> str | None`; no callable, no claim.
+optional `picture_url_for(row) -> str | None` (sync or async, because a presigned
+URL is I/O); no callable, no claim.
 
 `roles` is the caller's **effective** roles, which is not always
 `principal.roles` (issue #235). A credential-carried rung puts the roles in the

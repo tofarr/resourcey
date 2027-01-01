@@ -196,13 +196,6 @@ module rbac {
   pure def resolvePolicies(user: int, resource: str): Set[Policy] =
     rolesForUser(user).fold(Set(), (acc, role) => acc.union(rolePermissions(role, resource)))
 
-  // Resolve by scanning *every* role (the unscoped / full-store view). The
-  // scoped query above must agree with this for the target resource.
-  pure def resolvePoliciesUnscoped(user: int, resource: str): Set[Policy] = {
-    val allRoles = Set("admin", "reader", "user", "auditor", "denied")
-    allRoles.fold(Set(), (acc, role) => acc.union(rolePermissions(role, resource)))
-  }
-
   // The policies the GROUP route alone resolves. The two routes must satisfy
   // `resolvePolicies(user, r) >= resolvePoliciesViaGroups(user, r)`.
   pure def resolvePoliciesViaGroups(user: int, resource: str): Set[Policy] =

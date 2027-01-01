@@ -38,6 +38,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from resourcey.auth.auth_policy import Policy
+from resourcey.core.dto import DtoField
 from resourcey.core.resource import Resource
 from resourcey.sql.sql_resource import SqlResource
 
@@ -54,6 +55,17 @@ def policy_to_json(policy: Policy) -> dict[str, Any]:
 def utc_now() -> datetime:
     """Default factory for the RBAC timestamp columns."""
     return datetime.now(UTC)
+
+
+# ``user_roles.user_id`` is the grant's *subject*, which the owner-name
+# convention would drop from the create request — and then a grant could not be
+# POSTed at all. Opting back in is safe here: creating a grant is itself an
+# admin permission, so the caller may already choose whose roles to write. The
+# subject is immutable once written.
+USER_ID_FIELD = DtoField(in_update_request=False)
+
+# ``user_roles.granted_by`` is an audit trail, so it never comes from the client.
+GRANTED_BY_FIELD = DtoField(in_create_request=False, in_update_request=False)
 
 
 class RbacBase(DeclarativeBase):
@@ -175,12 +187,21 @@ class UserRole(RbacBase):
     __table_args__ = (UniqueConstraint("user_id", "role_id", name="uq_user_role"),)
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
-    user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    # No index of its own: ``uq_user_role`` already indexes ``user_id`` as its
+    # leading column, which is the lookup ``held_role_ids`` performs.
+    user_id: Mapped[UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"),
+        info={"dto_field": USER_ID_FIELD},
+    )
     role_id: Mapped[UUID] = mapped_column(ForeignKey("roles.id", ondelete="CASCADE"), index=True)
     granted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
-    # Nullable, so a seeded / system grant names no granting principal.
+    # Who granted it: an audit trail, so it is never taken from the request — the
+    # app stamps it when it writes the row. Nullable, so a seeded / system grant
+    # names no granting principal.
     granted_by: Mapped[UUID | None] = mapped_column(
-        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+        info={"dto_field": GRANTED_BY_FIELD},
     )
 
 

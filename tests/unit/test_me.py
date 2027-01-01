@@ -14,8 +14,8 @@ the route mounted after it — with no mocks. Covered:
 * ``given_name`` / ``family_name`` / ``name`` come from the stored
   ``first_name`` / ``last_name`` / ``display_name`` columns, and
   ``email_verified`` is the boolean a set ``email_verified_at`` asserts (#236);
-* ``picture`` is emitted only when the app supplies ``picture_url_for`` and that
-  callable answers a URL — never guessed, never ``null`` (#236);
+* ``picture`` is emitted only when the app supplies ``picture_url_for`` (sync or
+  async) and that callable answers a URL — never guessed, never ``null`` (#236);
 * ``me`` reads only the caller's own row, independent of the ``users`` policy;
 * the path is configurable and a pre-existing route wins.
 """
@@ -257,6 +257,30 @@ async def test_picture_is_the_callable_answer() -> None:
     assert body["picture"] == f"https://cdn.example.com/avatars/{USER_ID}"
     # The row is handed over so the app can key off its own avatar pointer.
     assert seen == [None]
+
+
+async def test_picture_from_an_async_callable_is_awaited_not_serialized() -> None:
+    """An async callable is awaited, so the claim is the URL and not a coroutine.
+
+    A presigned-URL implementation is I/O, so the natural ``picture`` builder is
+    async; returning the coroutine would put an unserializable object in the body.
+    """
+    seen: list[Any] = []
+
+    async def picture_url_for(row: Any) -> str | None:
+        seen.append(row.id)
+        return f"https://cdn.example.com/avatars/{row.id}"
+
+    body = await _body_with_picture(picture_url_for)
+    assert body["picture"] == f"https://cdn.example.com/avatars/{USER_ID}"
+    assert seen == [USER_ID]
+
+
+async def test_an_async_callable_that_declines_omits_the_picture() -> None:
+    async def picture_url_for(row: Any) -> str | None:
+        return None
+
+    assert "picture" not in await _body_with_picture(picture_url_for)
 
 
 async def test_the_name_claim_is_not_derived_from_the_parts() -> None:

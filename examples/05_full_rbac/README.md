@@ -2,8 +2,9 @@
 
 A message board secured by **stored, server-authoritative RBAC**, demonstrating
 Part 3 of the authentication roadmap (#133): real `users` / `groups` /
-`group_users` / `roles` / `group_roles` / `role_permissions` tables, resolved
-**per request** through group → role → permission.
+`group_users` / `roles` / `group_roles` / `user_roles` / `role_permissions`
+tables, resolved **per request** through role → permission, where a role reaches
+a user through a group or directly.
 
 It builds on [example 04](../04_simple_roles): where 04 carried roles on the
 credential, 05 keeps only the principal's `user_id` on the credential and reads
@@ -63,8 +64,16 @@ The seed gives the **auditor** its `viewer` role directly, with no group at all:
 curl -H 'X-API-Key: auditor-key' localhost:8085/me
 # {"sub":"00000000-...-0000000000e0","kind":"user","roles":["viewer"],"scopes":[],
 #  "email":"auditor@example.com","preferred_username":"auditor",
-#  "name":"Ada Lovelace","given_name":"Ada","family_name":"Lovelace"}
+#  "name":"Ada Lovelace","given_name":"Ada","family_name":"Lovelace",
+#  "updated_at":"2026-01-02T03:04:05.006789"}
+# `user_roles` is served and gated like every other table: the auditor's `viewer`
+# role grants nothing on it, so the page is empty rather than a 403.
 curl -H 'X-API-Key: auditor-key' localhost:8085/user-roles
+# {"items":[],"limit":20,"next_cursor":null}
+curl -H 'X-API-Key: admin-key' localhost:8085/user-roles
+# {"items":[{"id":"...","user_id":"00000000-...-0000000000e0",
+#            "role_id":"00000000-...-000000000002","granted_at":"...",
+#            "granted_by":null}],"limit":20,"next_cursor":null}
 ```
 
 `user_roles` is part of `rbac_resources()`, so it is an ordinary REST resource —
@@ -72,6 +81,17 @@ served, searchable, filterable, and gated by the same policy seam as every other
 table (in this example only the `admin` role may read it). Its natural key
 `(user_id, role_id)` is a **unique constraint**, so re-granting the same role
 answers `409` rather than duplicating the row.
+
+```bash
+# Grant `viewer` to the author directly — the subject (`user_id`) and the role
+# *are* the body. Repeating it answers 409, so a re-run is safe.
+curl -H 'X-API-Key: admin-key' -H 'Content-Type: application/json' \
+  -X POST localhost:8085/user-roles \
+  -d '{"user_id":"00000000-0000-0000-0000-0000000000c0",
+       "role_id":"00000000-0000-0000-0000-000000000002"}'
+# → 201, and `granted_by` is null: that column is an audit trail the app stamps,
+#    never something a request body can claim.
+```
 
 ## Resolution, scaling, and freshness
 
@@ -169,9 +189,9 @@ invalid credential is a `401`. `kind` is `user` for a stored key, because the
 authenticator resolves the key's `user_id` rather than a service principal.
 
 `roles` needs one extra step here (issue #235). A stored API key carries no
-roles — they live in `group_users` / `group_roles` — so `principal.roles` is
-empty and the route would report `"roles": []` for a caller that has roles.
-The app passes `role_resolver=rbac_role_resolver(store)` (see
+roles — they live in `group_users` / `group_roles` or in `user_roles` — so
+`principal.roles` is empty and the route would report `"roles": []` for a caller
+that has roles. The app passes `role_resolver=rbac_role_resolver(store)` (see
 `build_app`), which asks the store which roles the caller holds, per request:
 `viewer-key` reports `["viewer"]`, and a user added to a group sees the role
 immediately. `me` is the only caller of that lookup — the policy path resolves
