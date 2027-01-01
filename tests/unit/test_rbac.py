@@ -58,7 +58,10 @@ from resourcey.auth.auth_rbac import (
     Role,
     RolePermission,
     User,
+    UserRole,
     policy_to_json,
+    rbac_resource_paths,
+    rbac_resources,
 )
 from resourcey.auth.auth_rbac_resolver import RbacPolicyResolver, rbac_role_resolver
 from resourcey.auth.auth_rbac_store import ACL_MAX_IDS, SqlRbacStore, policy_from_rows
@@ -72,6 +75,7 @@ from resourcey.util.search_filter import AllFilter, AttrFilter, InFilter, NoMatc
 
 ALICE = UUID("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
 BOB = UUID("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb")
+CAROL = UUID("cccccccc-cccc-cccc-cccc-cccccccccccc")
 ADMINS = UUID("11111111-1111-1111-1111-111111111111")
 READERS = UUID("22222222-2222-2222-2222-222222222222")
 
@@ -690,6 +694,7 @@ def test_rbac_resources_are_exported() -> None:
         "group_users",
         "roles",
         "group_roles",
+        "user_roles",
         "role_permissions",
         "resource_acls",
     }
@@ -823,3 +828,273 @@ async def test_me_reports_the_stored_roles(maker: async_sessionmaker[AsyncSessio
             body = (await c.get("/me", headers={API_KEY_HEADER_NAME: "me-key"})).json()
     assert body["sub"] == str(ALICE)
     assert body["roles"] == ["reader"]
+
+
+# ---------------------------------------------------------------------------
+# Direct user -> role grants (issue #236)
+# ---------------------------------------------------------------------------
+
+
+async def _role_id(maker: async_sessionmaker[AsyncSession], role_name: str) -> UUID:
+    """The id of ``role_name``, inserting the role when it does not exist yet."""
+    async with maker() as session:
+        stored = (
+            await session.execute(select(Role.id).where(Role.name == role_name))
+        ).scalar_one_or_none()
+        if stored is not None:
+            return stored
+        role_id = uuid4()
+        session.add(Role(id=role_id, name=role_name))
+        await session.commit()
+    return role_id
+
+
+async def _grant_directly(
+    maker: async_sessionmaker[AsyncSession],
+    *,
+    user_id: UUID,
+    role_name: str,
+    resource: str,
+    permission: Any,
+    granted_by: UUID | None = None,
+) -> UUID:
+    """Seed a **direct** grant: a ``user_roles`` row plus the role's permission.
+
+    The group route is left untouched, so a test using only this helper proves a
+    user in no group at all can still be authorized.
+    """
+    role_id = await _role_id(maker, role_name)
+    async with maker() as session:
+        session.add(UserRole(id=uuid4(), user_id=user_id, role_id=role_id, granted_by=granted_by))
+        session.add(
+            RolePermission(
+                id=uuid4(),
+                role_id=role_id,
+                resource=resource,
+                permission=policy_to_json(permission),
+            )
+        )
+        await session.commit()
+    return role_id
+
+
+async def _add_permission(
+    maker: async_sessionmaker[AsyncSession], *, role_id: UUID, resource: str, permission: Any
+) -> None:
+    """Add one ``role_permissions`` row to an existing role."""
+    async with maker() as session:
+        session.add(
+            RolePermission(
+                id=uuid4(),
+                role_id=role_id,
+                resource=resource,
+                permission=policy_to_json(permission),
+            )
+        )
+        await session.commit()
+
+
+async def test_store_roles_for_unions_direct_and_group_grants(
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    """A role reaches a user two ways; ``roles_for`` reports both, once each."""
+    await _add_user(maker, ALICE, READERS)
+    await _grant(
+        maker,
+        user_id=ALICE,
+        group_id=READERS,
+        role_name="reader",
+        resource="rbac-notes",
+        permission=ReadOnly(),
+    )
+    await _grant_directly(
+        maker, user_id=ALICE, role_name="auditor", resource="audits", permission=ReadOnly()
+    )
+    await _grant_directly(
+        maker, user_id=ALICE, role_name="admin", resource="rbac-notes", permission=AllowAll()
+    )
+    # "reader" held *both* ways is still one role, not two.
+    await _grant_directly(
+        maker, user_id=ALICE, role_name="reader", resource="rbac-notes", permission=ReadOnly()
+    )
+    store = SqlRbacStore(maker)
+    assert await store.roles_for(ALICE) == frozenset({"reader", "auditor", "admin"})
+    # A direct grant is per user: another principal still holds nothing.
+    assert await store.roles_for(BOB) == frozenset()
+
+
+async def test_store_policies_for_includes_direct_grants(
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    """A direct grant authorizes exactly like a group role — both routes, one query."""
+    await _add_user(maker, ALICE, READERS)
+    await _grant(
+        maker,
+        user_id=ALICE,
+        group_id=READERS,
+        role_name="reader",
+        resource="rbac-notes",
+        permission=ReadOnly(),
+    )
+    await _grant_directly(
+        maker, user_id=ALICE, role_name="admin", resource="rbac-notes", permission=AllowAll()
+    )
+    policies = await SqlRbacStore(maker).policies_for(ALICE, "rbac-notes")
+    assert sorted(type(policy).__name__ for policy in policies) == ["AllowAll", "ReadOnly"]
+    # Resource scoping still applies to a direct grant.
+    assert await SqlRbacStore(maker).policies_for(ALICE, "other") == []
+
+
+async def test_store_policies_for_collapses_a_direct_grant_of_the_same_policy(
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    """A policy reached directly *and* through a group collapses (``SELECT DISTINCT``)."""
+    await _add_user(maker, ALICE, READERS)
+    await _grant(
+        maker,
+        user_id=ALICE,
+        group_id=READERS,
+        role_name="reader",
+        resource="rbac-notes",
+        permission=AllowAll(),
+    )
+    await _grant_directly(
+        maker, user_id=ALICE, role_name="admin", resource="rbac-notes", permission=AllowAll()
+    )
+    assert len(await SqlRbacStore(maker).policies_for(ALICE, "rbac-notes")) == 1
+
+
+async def test_direct_grant_authorizes_end_to_end(
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    """A user in **no group** is authorized by a direct grant.
+
+    This is the shape the issue asks for — roles stored on the user — and it
+    proves the grant reaches the authorization decision, not only ``/me``.
+    """
+    await _add_user(maker, ALICE)
+    await _grant_directly(
+        maker, user_id=ALICE, role_name="admin", resource="rbac-notes", permission=AllowAll()
+    )
+    store = SqlRbacStore(maker)
+    assert await store.groups_for(ALICE) == frozenset()
+    assert await store.roles_for(ALICE) == frozenset({"admin"})
+    resource = SqlResource(Note, session_factory=maker, path="rbac-notes")
+    manifest, app = _app(resource, _make_resolver(maker), "alice-key", ALICE)
+    async with manifest:
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            h = {API_KEY_HEADER_NAME: "alice-key"}
+            assert (
+                await client.post("/rbac-notes", json={"text": "direct"}, headers=h)
+            ).status_code == 201
+            listed = (await client.get("/rbac-notes", headers=h)).json()
+            assert [note["text"] for note in listed["items"]] == ["direct"]
+
+
+async def test_me_reports_a_directly_granted_role(
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    """``/me`` reports a role held through ``user_roles``, with no group at all."""
+    await _add_user(maker, ALICE)
+    await _grant_directly(
+        maker, user_id=ALICE, role_name="auditor", resource="audits", permission=ReadOnly()
+    )
+    store = SqlRbacStore(maker)
+    keys = ApiKeysConfig(
+        api_keys=[ApiKeyConfig(id="k1", key=SecretStr("me-key"), principal_id=str(ALICE))]
+    )
+    inner = config_api_key_resource(keys)
+    authenticator = ApiKeyAuthenticator(key_resource=inner)
+    builder = AuthorizedDependencyBuilder(
+        authenticator=authenticator, policy_resolver=RbacPolicyResolver(store=store)
+    )
+    manifest = Manifest(resources=[config_api_key_view(inner)])
+    app = create_app(manifest, dependency_builder=builder)
+    register_me_routes(app, authenticator=authenticator, role_resolver=rbac_role_resolver(store))
+    async with app.router.lifespan_context(app):
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as c:
+            body = (await c.get("/me", headers={API_KEY_HEADER_NAME: "me-key"})).json()
+    assert body["roles"] == ["auditor"]
+
+
+async def test_user_roles_is_served_filterable_and_policy_gated(
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    """``user_roles`` is an ordinary resource: served, filterable, policy-gated.
+
+    The administrator's own authority comes from a direct grant on each RBAC
+    path, so this also pins that a grant on the RBAC set is what administers it.
+    A caller with no grant is served an empty page rather than a 403 (the union
+    semantics of a denied search), so the table is nobody's escalation path.
+    """
+    await _add_user(maker, ALICE)
+    await _add_user(maker, BOB)
+    role_id = await _grant_directly(
+        maker, user_id=ALICE, role_name="auditor", resource="audits", permission=ReadOnly()
+    )
+    admin_role_id = await _grant_directly(
+        maker,
+        user_id=BOB,
+        role_name="rbac-admin",
+        resource="user-roles",
+        permission=AllowAll(),
+    )
+    for path in rbac_resource_paths():
+        if path != "user-roles":
+            await _add_permission(
+                maker, role_id=admin_role_id, resource=path, permission=AllowAll()
+            )
+    keys = ApiKeysConfig(
+        api_keys=[
+            ApiKeyConfig(id="bob", key=SecretStr("bob-key"), principal_id=str(BOB)),
+            ApiKeyConfig(id="carol", key=SecretStr("carol-key"), principal_id=str(CAROL)),
+        ]
+    )
+    inner = config_api_key_resource(keys)
+    builder = AuthorizedDependencyBuilder(
+        authenticator=ApiKeyAuthenticator(key_resource=inner),
+        policy_resolver=_make_resolver(maker),
+    )
+    resources: list[Resource[Any, Any]] = [config_api_key_view(inner)]
+    resources.extend(rbac_resources(session_factory=maker))
+    manifest = Manifest(resources=resources)
+    app = create_app(manifest, dependency_builder=builder)
+    async with app.router.lifespan_context(app):
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            admin = {API_KEY_HEADER_NAME: "bob-key"}
+            page = (await client.get("/user-roles", headers=admin)).json()
+            assert {(row["user_id"], row["role_id"]) for row in page["items"]} >= {
+                (str(ALICE), str(role_id))
+            }
+            # Filterable on its own columns.
+            filtered = await client.get(
+                "/user-roles", params={"user_id__eq": str(ALICE)}, headers=admin
+            )
+            assert [row["role_id"] for row in filtered.json()["items"]] == [str(role_id)]
+            # A caller with no grant sees nothing.
+            nobody = {API_KEY_HEADER_NAME: "carol-key"}
+            assert (await client.get("/user-roles", headers=nobody)).json()["items"] == []
+            # The natural key is unique: re-granting the same pair is a 409.
+            duplicate = await client.post(
+                "/user-roles",
+                json={"user_id": str(ALICE), "role_id": str(role_id)},
+                headers=admin,
+            )
+            assert duplicate.status_code == 409
+            # `granted_by` is an audit trail, so the request cannot set it: the
+            # client's value is dropped and the app stamps it when it writes.
+            granted = await client.post(
+                "/user-roles",
+                json={
+                    "user_id": str(ALICE),
+                    "role_id": str(admin_role_id),
+                    "granted_by": str(CAROL),
+                },
+                headers=admin,
+            )
+            assert granted.status_code == 201, granted.json()
+            assert granted.json()["user_id"] == str(ALICE)
+            assert granted.json()["granted_by"] is None

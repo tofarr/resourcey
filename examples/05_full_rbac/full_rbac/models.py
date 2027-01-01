@@ -6,8 +6,8 @@ example combines three model sets in one migration:
 
 * the board — ``Thread`` and ``Message`` — exactly as in example 04;
 * the framework's stored RBAC tables (``users`` / ``groups`` / ``group_users`` /
-  ``roles`` / ``group_roles`` / ``role_permissions`` / ``resource_acls``),
-  re-exported from :mod:`resourcey.auth.auth_rbac`;
+  ``roles`` / ``group_roles`` / ``user_roles`` / ``role_permissions`` /
+  ``resource_acls``), re-exported from :mod:`resourcey.auth.auth_rbac`;
 * the framework's ``api_keys`` table, re-exported from
   :mod:`resourcey.auth.auth_api_key_resource`.
 
@@ -36,6 +36,7 @@ from resourcey.auth.auth_rbac import (  # noqa: F401  (re-exported for seeding /
     Role,
     RolePermission,
     User,
+    UserRole,
 )
 from resourcey.auth.auth_api_key_resource import ApiKey, ApiKeyBase
 from resourcey.core.dto import DtoField

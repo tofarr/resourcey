@@ -43,6 +43,21 @@
 //     not hide the stored ones.
 //   - reportingNeverInventsARole: the reported set is contained in the union of
 //     the two sources.
+//   - everyProfileClaimIsServed / aNullColumnOmitsItsClaim /
+//     anEmptyRowCarriesNoClaim: the profile claims (#236) are served when the
+//     caller's row carries the column, and a null column omits exactly its own
+//     claim -- every claim is read THROUGH `profileColumns`, so a claim pointed
+//     at the wrong column shows up here.
+//   - theNameClaimsAreStoredColumns: `given_name` / `family_name` / `name` read
+//     `first_name` / `last_name` / `display_name` -- the framework never derives
+//     a display name.
+//   - noCallableOmitsThePicture / aDecliningCallableOmitsThePicture /
+//     theCallableAnswerIsThePicture: `picture` needs an absolute URL, so it is
+//     the app's `picture_url_for(row)` answer, or absent -- never a guess.
+//   - The grant-route distinction itself is modelled in `specs/rbac.qnt`
+//     (`directGrantsResolveTheirPermissions`, `directGrantsAreAdditive`), where
+//     the two routes can actually be told apart; `roles` here are a set, so a
+//     law about WHICH route granted a role could not fail.
 
 module me {
   // The authentication classification, mirroring AuthResult's principal field.
@@ -160,8 +175,15 @@ module me {
   pure val credentialRoles: Set[str] = Set("ADMIN")
   pure val noCredentialRoles: Set[str] = Set()
 
-  // What a store-backed `RoleResolver` answers for the caller.
-  pure val storedRoles: Set[str] = Set("viewer", "author")
+  // The store's two grant routes (#236): a role carried by a group the caller is
+  // in (`group_users` -> `group_roles`), and a role granted to the caller
+  // directly (`user_roles`). They are additive -- there is no deny -- so the
+  // resolver's answer is their union. `roles_for` answers exactly this.
+  pure val groupCarriedRoles: Set[str] = Set("viewer")
+  pure val directRoles: Set[str] = Set("author")
+
+  // What a store-backed `RoleResolver` answers for the caller: both routes.
+  pure val storedRoles: Set[str] = groupCarriedRoles.union(directRoles)
 
   // The body's `roles` claim — the route sorts it for the wire, so the model
   // carries it as a set. `hasResolver` is whether the app configured a
@@ -190,6 +212,120 @@ module me {
         storedRoles.contains(role)
       )
     )
+
+  // ------------------------------------------------------------------
+  // Profile claims: the stored columns behind them, and `picture` (#236)
+  // ------------------------------------------------------------------
+
+  // claim -> the store column it reads. `name` is the STORED `display_name`:
+  // "first + last, else username" is a product rule the app applies when it
+  // writes the row, never a derivation in the framework.
+  pure val profileColumns: str -> str =
+    Map(
+      "email" -> "email",
+      "preferred_username" -> "username",
+      "name" -> "display_name",
+      "given_name" -> "first_name",
+      "family_name" -> "last_name",
+      "updated_at" -> "updated_at"
+    )
+
+  // The claims are exactly the map's domain: a claim with no column behind it
+  // cannot be served, and a column with no claim is never on the wire.
+  pure val profileClaimNames: Set[str] = profileColumns.keys()
+
+  // A row of the caller's OWN user record, keyed by COLUMN: null, or carrying a
+  // value. Keyed by column (not by claim) so the two are kept distinct by the
+  // model -- that is what makes the map load-bearing below.
+  pure val fullRow: str -> Attr =
+    Map(
+      "email" -> Available("ada@example.com"),
+      "username" -> Available("ada"),
+      "display_name" -> Available("Ada Lovelace"),
+      "first_name" -> Available("Ada"),
+      "last_name" -> Available("Lovelace"),
+      "updated_at" -> Available("2026-01-02T00:00:00Z")
+    )
+
+  // ...every column null (the row's own columns are the map's codomain).
+  pure val emptyRow: str -> Attr = fullRow.keys().mapBy(_ => Unavailable)
+
+  // The claim's value, read through the column map. A claim whose column is
+  // absent from the row is Unavailable, exactly like a null one, so an
+  // unprojected column can never become a claim.
+  pure def claimValue(row: str -> Attr, claim: str): Attr =
+    val column = profileColumns.get(claim)
+    if (row.keys().contains(column)) row.get(column) else Unavailable
+
+  // The claims the body carries for a row: a claim whose column is null is
+  // omitted, an available one is included.
+  pure def carriedClaims(row: str -> Attr): Set[str] =
+    profileClaimNames.filter(claim => claimValue(row, claim) != Unavailable)
+
+  // The row with one column nulled.
+  pure def rowWithNull(column: str): str -> Attr = fullRow.put(column, Unavailable)
+
+  // `picture` is the one claim the framework cannot compute: OIDC requires an
+  // ABSOLUTE url and the framework has no public base-URL concept, so the app
+  // supplies `picture_url_for(row) -> str | None`.
+  pure val pictureKey: str = "picture"
+
+  pure def pictureClaim(hasCallable: bool, callableAnswer: Attr): Attr =
+    if (hasCallable) callableAnswer else Unavailable
+
+  pure val avatarUrl: str = "https://cdn.example.com/avatars/1.png"
+
+  // A row with every column set serves every claim -- through the map, so a
+  // claim pointed at the wrong column shows up here.
+  pure def everyProfileClaimIsServed: bool =
+    all {
+      profileClaimNames.forall(claim => carriedClaims(fullRow).contains(claim)),
+      // ...and the claim carries ITS column's value, not some other column's.
+      profileClaimNames.forall(claim =>
+        claimValue(fullRow, claim) == fullRow.get(profileColumns.get(claim))
+      ),
+    }
+
+  // A null column omits its own claim and no other -- never `null` on the wire,
+  // and never a claim silently borrowed from a sibling column.
+  pure def aNullColumnOmitsItsClaim: bool =
+    profileClaimNames.forall(claim => {
+      val row = rowWithNull(profileColumns.get(claim))
+      val carried = carriedClaims(row)
+      and {
+        not(carried.contains(claim)),
+        profileClaimNames.filter(other => other != claim).forall(other =>
+          carried.contains(other)
+        ),
+      }
+    })
+
+  // Every column null -> no claim on the wire. This is the shape a deployment
+  // that stores only an identity serves.
+  pure def anEmptyRowCarriesNoClaim: bool = carriedClaims(emptyRow) == Set()
+
+  // The name claims are the stored columns: nothing is derived, and `picture`
+  // is not a column at all.
+  pure def theNameClaimsAreStoredColumns: bool =
+    all {
+      profileColumns.get("name") == "display_name",
+      profileColumns.get("given_name") == "first_name",
+      profileColumns.get("family_name") == "last_name",
+      not(profileColumns.keys().contains(pictureKey)),
+      profileColumns.keys().forall(claim => profileColumns.get(claim) != pictureKey),
+    }
+
+  // No callable, no `picture` claim — never a guessed URL.
+  pure def noCallableOmitsThePicture: bool =
+    pictureClaim(false, Available(avatarUrl)) == Unavailable
+
+  // A callable that declines (no avatar uploaded) omits it too.
+  pure def aDecliningCallableOmitsThePicture: bool =
+    pictureClaim(true, Unavailable) == Unavailable
+
+  // A callable that answers supplies the claim verbatim.
+  pure def theCallableAnswerIsThePicture: bool =
+    pictureClaim(true, Available(avatarUrl)) == Available(avatarUrl)
 
   // ------------------------------------------------------------------
   // Tests
@@ -252,6 +388,23 @@ module me {
     }
   }
 
+  run profileClaimsTest = {
+    all {
+      assert(everyProfileClaimIsServed),
+      assert(aNullColumnOmitsItsClaim),
+      assert(anEmptyRowCarriesNoClaim),
+      assert(theNameClaimsAreStoredColumns),
+    }
+  }
+
+  run pictureClaimTest = {
+    all {
+      assert(noCallableOmitsThePicture),
+      assert(aDecliningCallableOmitsThePicture),
+      assert(theCallableAnswerIsThePicture),
+    }
+  }
+
   run invariantsHold = {
     all {
       assert(absentIsUnauthenticated),
@@ -268,6 +421,13 @@ module me {
       assert(resolverUnionsBothSources),
       assert(storeBackedCallerIsNotToldItHoldsNoRoles),
       assert(reportingNeverInventsARole),
+      assert(everyProfileClaimIsServed),
+      assert(aNullColumnOmitsItsClaim),
+      assert(anEmptyRowCarriesNoClaim),
+      assert(theNameClaimsAreStoredColumns),
+      assert(noCallableOmitsThePicture),
+      assert(aDecliningCallableOmitsThePicture),
+      assert(theCallableAnswerIsThePicture),
     }
   }
 }

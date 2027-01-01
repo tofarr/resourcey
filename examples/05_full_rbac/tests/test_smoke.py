@@ -62,10 +62,11 @@ def test_build_app_registers_the_rbac_resource_set() -> None:
         "group-users",
         "roles",
         "group-roles",
+        "user-roles",
         "role-permissions",
         "resource-acls",
     } <= paths
-    assert len(RBAC_MODELS) == 7
+    assert len(RBAC_MODELS) == 8
 
 
 def test_the_admin_grant_names_the_served_key_path() -> None:

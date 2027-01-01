@@ -2,9 +2,11 @@
 
 Builds on the simple-roles example (04) and replaces its **app-level, credential-
 carried** role vocabulary with a **store**: real ``users`` / ``groups`` /
-``group_users`` / ``roles`` / ``group_roles`` / ``role_permissions`` tables, and a
+``group_users`` / ``roles`` / ``group_roles`` / ``user_roles`` /
+``role_permissions`` tables, and a
 :class:`~resourcey.auth.auth_rbac_resolver.RbacPolicyResolver` that resolves a
-request's principal through **group → role → permission** *per request*.
+request's principal through **role → permission** *per request* — where a role
+reaches the user through a group it is in, or granted to it directly.
 
 The credential (an API key) carries only the principal's ``user_id``; the roles,
 groups and permissions all live in the store, so a membership change takes effect
@@ -157,9 +159,9 @@ def manager_session_source(manager: SqlSessionManager) -> Any:
 APP_TITLE = "Resourcey Example 05 — Full RBAC"
 APP_DESCRIPTION = """\
 The message board secured by stored RBAC: users, groups, roles, and permissions
-are tables, and each request's grant is resolved through group → role →
-permission. API keys live in the store too (digest only), so revoking one is a
-row change.
+are tables, and each request's grant is resolved through role → permission — a
+role held through a group or granted directly to the user. API keys live in the
+store too (digest only), so revoking one is a row change.
 
 Use the "Authorize" button with an admin, author, viewer, or ungranted key from
 the seed to see the same board through different grants.
