@@ -54,9 +54,10 @@
 //   - noCallableOmitsThePicture / aDecliningCallableOmitsThePicture /
 //     theCallableAnswerIsThePicture: `picture` needs an absolute URL, so it is
 //     the app's `picture_url_for(row)` answer, or absent -- never a guess.
-//   - aDirectlyGrantedRoleIsReportedTheSameWay: a role granted through
-//     `user_roles` is reported like any other, since `roles_for` answers the
-//     union of both grant routes -- so which route granted it changes nothing.
+//   - The grant-route distinction itself is modelled in `specs/rbac.qnt`
+//     (`directGrantsResolveTheirPermissions`, `directGrantsAreAdditive`), where
+//     the two routes can actually be told apart; `roles` here are a set, so a
+//     law about WHICH route granted a role could not fail.
 
 module me {
   // The authentication classification, mirroring AuthResult's principal field.
@@ -211,24 +212,6 @@ module me {
         storedRoles.contains(role)
       )
     )
-
-  // A directly granted role (`user_roles`, #236) is reported exactly like a
-  // group-carried one: `roles_for` unions the two routes, so WHICH route granted
-  // a role never changes the reported set, and a role held both ways is still one.
-  pure def aDirectlyGrantedRoleIsReportedTheSameWay: bool =
-    all {
-      // Every direct grant is reported...
-      directRoles.forall(role =>
-        reportedRoles(noCredentialRoles, storedRoles, true).contains(role)
-      ),
-      // ...and a store whose roles all came from groups reports the same set as
-      // one that also grants them directly below.
-      reportedRoles(noCredentialRoles, storedRoles, true) ==
-        reportedRoles(noCredentialRoles, groupCarriedRoles.union(directRoles), true),
-      // A role held through BOTH routes adds no duplicate.
-      reportedRoles(noCredentialRoles, groupCarriedRoles.union(groupCarriedRoles), true) ==
-        groupCarriedRoles,
-    }
 
   // ------------------------------------------------------------------
   // Profile claims: the stored columns behind them, and `picture` (#236)
@@ -402,7 +385,6 @@ module me {
       assert(resolverUnionsBothSources),
       assert(storeBackedCallerIsNotToldItHoldsNoRoles),
       assert(reportingNeverInventsARole),
-      assert(aDirectlyGrantedRoleIsReportedTheSameWay),
     }
   }
 
@@ -446,7 +428,6 @@ module me {
       assert(noCallableOmitsThePicture),
       assert(aDecliningCallableOmitsThePicture),
       assert(theCallableAnswerIsThePicture),
-      assert(aDirectlyGrantedRoleIsReportedTheSameWay),
     }
   }
 }
