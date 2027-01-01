@@ -10,9 +10,12 @@
 //
 // The model mirrors:
 //
-//   - the User / Group / GroupUser / Role / GroupRole / RolePermission tables;
-//   - RbacPolicyResolver: user -> groups -> roles -> permissions(resource),
-//     fail-closed on an empty set;
+//   - the User / Group / GroupUser / Role / GroupRole / UserRole /
+//     RolePermission tables;
+//   - RbacPolicyResolver: user -> (group roles UNION direct roles) ->
+//     permissions(resource), fail-closed on an empty set. A role reaches a user
+//     two ways -- through a group it is in, or granted to it directly (#236) --
+//     and the two are additive, so every resolution sees the union;
 //   - RbacRoleResolver: the same walk asked for the roles alone -- "which roles
 //     does this principal hold?", the question ``/me`` asks (#235), which is
 //     independent of any resource;
@@ -36,7 +39,10 @@
 //   - permittedImpliesSomeGrant / deniedImpliesNoGrant: permission requires a
 //     granting policy; when every policy denies, it is not permitted;
 //   - failClosed: an empty permission set (unknown user, no roles, no
-//     permissions for the resource) matches no row.
+//     permissions for the resource) matches no row;
+//   - directGrantsAreAdditive: a role held directly can only ADD to what the
+//     group route already granted -- never remove a row from the filter, and
+//     never change the reported role set beyond adding names.
 
 module rbac {
   // A row identity in the finite universe.
@@ -157,6 +163,13 @@ module rbac {
     else if (group == 30) Set("user")
     else Set()
 
+  // user -> the role names granted to it DIRECTLY (UserRole, #236). No group is
+  // involved: this is "store the role on the user". The auditor (user 2) reads
+  // audits; it holds "auditor" directly and nothing else.
+  pure def directRoles(user: int): Set[str] =
+    if (user == 2) Set("auditor")
+    else Set()
+
   // (role, resource) -> its policies (RolePermission). Note role "admin" is
   // scoped to "docs"; on "notes" it grants nothing -- resource scoping.
   pure def rolePermissions(role: str, resource: str): Set[Policy] =
@@ -165,12 +178,18 @@ module rbac {
     else if (role == "reader" and resource == "notes") Set(ReadOnly)
     else if (role == "user" and resource == "notes") Set(Creator)
     else if (role == "user" and resource == "docs") Set(Acl(Set(1, 3)))
+    else if (role == "auditor" and resource == "audits") Set(ReadOnly)
     else if (role == "denied" and resource == "docs") Set(DenyAll)
     else Set()
 
   // The roles a user's groups carry: the union over its groups.
-  pure def rolesForUser(user: int): Set[str] =
+  pure def groupCarriedRoles(user: int): Set[str] =
     memberGroups(user).fold(Set(), (acc, g) => acc.union(groupRoles(g)))
+
+  // The roles a user HOLDS: the two grant routes, unioned (#236). A role held
+  // both ways is still one role.
+  pure def rolesForUser(user: int): Set[str] =
+    groupCarriedRoles(user).union(directRoles(user))
 
   // Resolve a (user, resource) to its policies: the union over the user's roles
   // of that role's policies on the resource. An empty set is deny.
@@ -180,9 +199,18 @@ module rbac {
   // Resolve by scanning *every* role (the unscoped / full-store view). The
   // scoped query above must agree with this for the target resource.
   pure def resolvePoliciesUnscoped(user: int, resource: str): Set[Policy] = {
-    val allRoles = Set("admin", "reader", "user", "denied")
+    val allRoles = Set("admin", "reader", "user", "auditor", "denied")
     allRoles.fold(Set(), (acc, role) => acc.union(rolePermissions(role, resource)))
   }
+
+  // The policies the GROUP route alone resolves. The two routes must satisfy
+  // `resolvePolicies(user, r) >= resolvePoliciesViaGroups(user, r)`.
+  pure def resolvePoliciesViaGroups(user: int, resource: str): Set[Policy] =
+    groupCarriedRoles(user).fold(Set(), (acc, role) => acc.union(rolePermissions(role, resource)))
+
+  // Whether the group route alone permits the action (the additive law's side).
+  pure def isPermittedViaGroups(user: int, resource: str, act: Action, authed: bool): bool =
+    reducePolicies(resolvePoliciesViaGroups(user, resource), act, user, authed).size() > 0
 
   // The effective filter for (user, resource, action, authed).
   pure def effective(user: int, resource: str, act: Action, authed: bool): Filter =
@@ -282,8 +310,8 @@ module rbac {
     all {
       // user 1 is in groups 10, 20 -> roles admin, reader, user.
       assert(rolesForUser(1) == Set("admin", "reader", "user")),
-      // user 2 is in group 30 -> role user.
-      assert(rolesForUser(2) == Set("user")),
+      // user 2 is in group 30 (role user) and holds "auditor" directly (#236).
+      assert(rolesForUser(2) == Set("user", "auditor")),
       // On docs, user 1's roles give AllowAll (admin) + ReadOnly (reader) + Acl (user).
       assert(resolvePolicies(1, "docs") == Set(AllowAll, ReadOnly, Acl(Set(1, 3)))),
       // On notes, only reader + user apply.
@@ -299,9 +327,67 @@ module rbac {
       // user 1's roles are the same whether or not any of them grant on the
       // resource in question.
       assert(rolesForUser(1) == Set("admin", "reader", "user")),
-      assert(rolesForUser(2) == Set("user")),
+      assert(rolesForUser(2) == Set("user", "auditor")),
       // An unknown user holds no roles -- never an implicit one.
       assert(rolesForUser(99) == Set()),
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Direct user -> role grants (#236)
+  // -------------------------------------------------------------------------
+
+  // A role granted directly to the user resolves its permissions exactly like a
+  // group-carried role: user 2 is in group 30 only, yet reads "audits" through
+  // its direct "auditor" grant.
+  run directGrantsResolveTheirPermissions = {
+    all {
+      assert(directRoles(2) == Set("auditor")),
+      assert(groupCarriedRoles(2) == Set("user")),
+      assert(resolvePolicies(2, "audits") == Set(ReadOnly)),
+      assert(isPermitted(2, "audits", Read, true)),
+      // ReadOnly means read-like only, through either route.
+      assert(not(isPermitted(2, "audits", Create, true))),
+      // A direct grant is per user: nobody else holds "auditor".
+      assert(directRoles(1) == Set()),
+      assert(resolvePolicies(1, "audits") == Set()),
+    }
+  }
+
+  // Both routes are additive: adding a direct role never removes a role the
+  // groups carry, and never removes a policy it already resolved. (The union
+  // model -- there is no deny, so the two can never conflict.)
+  run directGrantsAreAdditive = {
+    users.forall(user =>
+      all {
+        // The reported role set contains every group-carried role.
+        groupCarriedRoles(user).forall(role => rolesForUser(user).contains(role)),
+        // ...and the resolved policies contain the group route's policies.
+        resources.forall(resource =>
+          resolvePoliciesViaGroups(user, resource).forall(policy =>
+            resolvePolicies(user, resource).contains(policy)
+          )
+        ),
+        // ...so nothing the group route permitted is taken away by the direct
+        // route. A role grant can only widen.
+        resources.forall(resource =>
+          allActions.forall(act =>
+            isPermittedViaGroups(user, resource, act, true) implies
+              isPermitted(user, resource, act, true)
+          )
+        ),
+      }
+    )
+  }
+
+  // A role held through BOTH routes is one role, not two: a direct grant of a
+  // role the groups already carry changes nothing about what is resolved.
+  run aRoleHeldTwiceChangesNothing = {
+    all {
+      // user 1 holds reader through group 20; a direct grant would add nothing.
+      assert(groupCarriedRoles(1).contains("reader")),
+      assert(groupCarriedRoles(1).union(Set("reader")) == groupCarriedRoles(1)),
+      assert(resolvePolicies(1, "notes") == Set(ReadOnly, Creator)),
     }
   }
 
@@ -424,7 +510,7 @@ module rbac {
 
   pure val users: Set[int] = Set(1, 2, 3, 99)
 
-  pure val resources: Set[str] = Set("docs", "notes", "unknown")
+  pure val resources: Set[str] = Set("docs", "notes", "audits", "unknown")
 
   // The RBAC invariants hold for every user, resource and action.
   run invariantsHold = {

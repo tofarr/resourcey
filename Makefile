@@ -51,7 +51,7 @@ specs:
 	quint typecheck specs/cache_freshness.qnt
 	quint test specs/cache_freshness.qnt --main=cache_freshness --match "^(emptyCacheAlwaysReads|optimisticFreshDoesNotRead|optimisticStaleReads|optimisticIsPureTimeCheck|validatorStrategiesAlwaysRead|decisionIsMonotonic|selectionIsTotal|invariantsHold)$$"
 	quint typecheck specs/rbac.qnt
-	quint test specs/rbac.qnt --main=rbac --match "^(allowAllMatchesEveryRow|denyAllMatchesNothing|readOnlyMatchesReadLike|creatorScopesToOwnedRows|groupMemberMatchesOwnGroups|aclMatchesItsIds|resolutionWalksGroupsToRolesToPermissions|rolesForUserIsResourceIndependent|resourceScopingFiltersOtherResources|scopedQueryIsComplete|unknownUserIsFailClosed|emptyPermissionSetIsFailClosed|multipleRolesUnionTheirGrants|denyDoesNotOverrideAGrant|aclsUnionToOneSet|setLeafMatchesTheJoin|thresholdBoundsMembershipChange|callerScopingIsDerivedFromPolicies|invariantsHold)$$"
+	quint test specs/rbac.qnt --main=rbac --match "^(allowAllMatchesEveryRow|denyAllMatchesNothing|readOnlyMatchesReadLike|creatorScopesToOwnedRows|groupMemberMatchesOwnGroups|aclMatchesItsIds|resolutionWalksGroupsToRolesToPermissions|rolesForUserIsResourceIndependent|directGrantsResolveTheirPermissions|directGrantsAreAdditive|aRoleHeldTwiceChangesNothing|resourceScopingFiltersOtherResources|scopedQueryIsComplete|unknownUserIsFailClosed|emptyPermissionSetIsFailClosed|multipleRolesUnionTheirGrants|denyDoesNotOverrideAGrant|aclsUnionToOneSet|setLeafMatchesTheJoin|thresholdBoundsMembershipChange|callerScopingIsDerivedFromPolicies|invariantsHold)$$"
 	quint typecheck specs/filestore.qnt
 	quint test specs/filestore.qnt --main=filestore --match "^(createIsImmediatelyVisible|keysAreUnique|capabilityIsBound|deleteRemovesTheObject|deleteOfAbsentIsNoop|invariantsHold)$$"
 	quint typecheck specs/background_tasks.qnt
@@ -65,7 +65,7 @@ specs:
 	quint typecheck specs/realtime.qnt
 	quint test specs/realtime.qnt --main=realtime --match "^(subscribableGateTest|handshakeAuthenticatedAlwaysGrantsTest|handshakeInvalidAlwaysRejectedTest|handshakeAbsentGatedByPostureTest|createdUpdatedMatchBothFiltersTest|crossResourceNeverDeliversTest|subFilterNeverWidensBeyondPolicyTest|deleteFailsClosedWhenScopedTest|noMatchDeliversNothingTest|unscopedAlwaysDeliversTest|invariantsHold)$$"
 	quint typecheck specs/me.qnt
-	quint test specs/me.qnt --main=me --match "^(absentIsUnauthenticatedTest|invalidIsUnauthenticatedTest|authenticatedGetsOkTest|subIsAlwaysPresentTest|profileClaimOmissionTest|selfOnlyTest|notGatedByUsersGrantTest|rolesReportingTest|invariantsHold)$$"
+	quint test specs/me.qnt --main=me --match "^(absentIsUnauthenticatedTest|invalidIsUnauthenticatedTest|authenticatedGetsOkTest|subIsAlwaysPresentTest|profileClaimOmissionTest|selfOnlyTest|notGatedByUsersGrantTest|rolesReportingTest|profileClaimsTest|pictureClaimTest|invariantsHold)$$"
 	quint run specs/resource_actions.qnt --main=resource_actions --invariant=keysAreBelowCounter --max-steps=100
 
 clean:

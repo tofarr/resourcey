@@ -43,6 +43,18 @@
 //     not hide the stored ones.
 //   - reportingNeverInventsARole: the reported set is contained in the union of
 //     the two sources.
+//   - everyProfileClaimIsServed / aNullColumnOmitsItsClaim: the profile claims
+//     (#236) are served when the caller's row carries the column and omitted when
+//     it is null.
+//   - theNameClaimsAreStoredColumns: `given_name` / `family_name` / `name` read
+//     `first_name` / `last_name` / `display_name` -- the framework never derives
+//     a display name.
+//   - noCallableOmitsThePicture / aDecliningCallableOmitsThePicture /
+//     theCallableAnswerIsThePicture: `picture` needs an absolute URL, so it is
+//     the app's `picture_url_for(row)` answer, or absent -- never a guess.
+//   - aDirectlyGrantedRoleIsReportedTheSameWay: a role granted through
+//     `user_roles` is reported like any other, since `roles_for` unions both
+//     grant routes.
 
 module me {
   // The authentication classification, mirroring AuthResult's principal field.
@@ -192,6 +204,95 @@ module me {
     )
 
   // ------------------------------------------------------------------
+  // Profile claims: the stored columns behind them, and `picture` (#236)
+  // ------------------------------------------------------------------
+
+  // claim -> the store column it reads. `name` is the STORED `display_name`:
+  // "first + last, else username" is a product rule the app applies when it
+  // writes the row, never a derivation in the framework.
+  pure val profileColumns: str -> str =
+    Map(
+      "email" -> "email",
+      "preferred_username" -> "username",
+      "name" -> "display_name",
+      "given_name" -> "first_name",
+      "family_name" -> "last_name",
+      "updated_at" -> "updated_at"
+    )
+
+  pure val profileClaimNames: Set[str] =
+    Set("email", "preferred_username", "name", "given_name", "family_name", "updated_at")
+
+  // A profile column on the caller's own row: null, or carrying a value.
+  pure val fullRow: str -> Attr =
+    Map(
+      "email" -> Available("ada@example.com"),
+      "preferred_username" -> Available("ada"),
+      "name" -> Available("Ada Lovelace"),
+      "given_name" -> Available("Ada"),
+      "family_name" -> Available("Lovelace"),
+      "updated_at" -> Available("2026-01-02T00:00:00Z")
+    )
+
+  pure val emptyRow: str -> Attr = profileClaimNames.mapBy(_ => Unavailable)
+
+  // The claims the body carries for a row: a claim whose column is null is
+  // omitted, an available one is included.
+  pure def carriedClaims(row: str -> Attr): Set[str] =
+    profileClaimNames.filter(claim => row.get(claim) != Unavailable)
+
+  // `picture` is the one claim the framework cannot compute: OIDC requires an
+  // ABSOLUTE url and the framework has no public base-URL concept, so the app
+  // supplies `picture_url_for(row) -> str | None`.
+  pure val pictureKey: str = "picture"
+
+  pure def pictureClaim(hasCallable: bool, callableAnswer: Attr): Attr =
+    if (hasCallable) callableAnswer else Unavailable
+
+  pure val avatarUrl: str = "https://cdn.example.com/avatars/1.png"
+
+  // A row with every column set serves every claim.
+  pure def everyProfileClaimIsServed: bool =
+    profileClaimNames.forall(claim => carriedClaims(fullRow).contains(claim))
+
+  // A null column omits its claim — never `null` on the wire.
+  pure def aNullColumnOmitsItsClaim: bool =
+    profileClaimNames.forall(claim => not(carriedClaims(emptyRow).contains(claim)))
+
+  // The name claims are the stored columns: nothing is derived, and `picture`
+  // is not a column at all.
+  pure def theNameClaimsAreStoredColumns: bool =
+    all {
+      profileColumns.get("name") == "display_name",
+      profileColumns.get("given_name") == "first_name",
+      profileColumns.get("family_name") == "last_name",
+      profileColumns.keys() == profileClaimNames,
+      not(profileColumns.keys().contains(pictureKey)),
+    }
+
+  // No callable, no `picture` claim — never a guessed URL.
+  pure def noCallableOmitsThePicture: bool =
+    pictureClaim(false, Available(avatarUrl)) == Unavailable
+
+  // A callable that declines (no avatar uploaded) omits it too.
+  pure def aDecliningCallableOmitsThePicture: bool =
+    pictureClaim(true, Unavailable) == Unavailable
+
+  // A callable that answers supplies the claim verbatim.
+  pure def theCallableAnswerIsThePicture: bool =
+    pictureClaim(true, Available(avatarUrl)) == Available(avatarUrl)
+
+  // A role granted directly to the user (`user_roles`, #236) is one of the
+  // sources `me` reports. `roles_for` unions both routes, so the reported set
+  // is unchanged by *which* route granted the role.
+  pure def aDirectlyGrantedRoleIsReportedTheSameWay: bool =
+    all {
+      reportedRoles(noCredentialRoles, Set("viewer"), true) == Set("viewer"),
+      reportedRoles(noCredentialRoles, Set("viewer", "auditor"), true) ==
+        Set("viewer", "auditor"),
+    }
+
+  // ------------------------------------------------------------------
   // Tests
   // ------------------------------------------------------------------
 
@@ -252,6 +353,23 @@ module me {
     }
   }
 
+  run profileClaimsTest = {
+    all {
+      assert(everyProfileClaimIsServed),
+      assert(aNullColumnOmitsItsClaim),
+      assert(theNameClaimsAreStoredColumns),
+    }
+  }
+
+  run pictureClaimTest = {
+    all {
+      assert(noCallableOmitsThePicture),
+      assert(aDecliningCallableOmitsThePicture),
+      assert(theCallableAnswerIsThePicture),
+      assert(aDirectlyGrantedRoleIsReportedTheSameWay),
+    }
+  }
+
   run invariantsHold = {
     all {
       assert(absentIsUnauthenticated),
@@ -268,6 +386,13 @@ module me {
       assert(resolverUnionsBothSources),
       assert(storeBackedCallerIsNotToldItHoldsNoRoles),
       assert(reportingNeverInventsARole),
+      assert(everyProfileClaimIsServed),
+      assert(aNullColumnOmitsItsClaim),
+      assert(theNameClaimsAreStoredColumns),
+      assert(noCallableOmitsThePicture),
+      assert(aDecliningCallableOmitsThePicture),
+      assert(theCallableAnswerIsThePicture),
+      assert(aDirectlyGrantedRoleIsReportedTheSameWay),
     }
   }
 }

@@ -399,12 +399,20 @@ exclude it. `ListResource` stores nothing and does not encrypt.
 a `Principal`, and a `PolicyResolver` that maps that principal to `Policy` rules.
 The built-ins are `AllowAll` / `DenyAll` / `ReadOnly` / `Owner`, with a
 per-app role vocabulary (`RolePolicyResolver`) and a store-backed RBAC resolver
-(`RbacPolicyResolver`) over `users` / `groups` / `roles` / `role_permissions` /
-`resource_acls` tables — with `RbacRoleResolver` answering the narrower "which
-roles does this principal hold?" for `me`. An `AuthorizedService` enforces the
-reduced filter per action: a denied create is `403`, an out-of-scope
-read/update/delete is `404`, and a denied search/count yields an empty page /
-`0`.
+(`RbacPolicyResolver`) over `users` / `groups` / `group_users` / `roles` /
+`group_roles` / `user_roles` / `role_permissions` / `resource_acls` tables — with
+`RbacRoleResolver` answering the narrower "which roles does this principal hold?"
+for `me`. An `AuthorizedService` enforces the reduced filter per action: a
+denied create is `403`, an out-of-scope read/update/delete is `404`, and a
+denied search/count yields an empty page / `0`.
+
+A role reaches a principal **two ways**, and the store unions them: through a
+group it is in (`group_users` → `group_roles`), or granted to it directly
+(`user_roles`, issue #236). Storing a role on a user needs no group whose only
+member is that user. Both routes are strictly additive — there is no deny, so a
+direct grant and a group role can never conflict — and `user_roles` is served as
+an ordinary REST resource like the rest of the set, with `(user_id, role_id)`
+unique.
 
 ### Who am I — the `me` endpoint
 
@@ -415,10 +423,16 @@ cookie, and OAuth methods. The response is an [OIDC UserInfo](https://openid.net
 object: `sub` (the caller's internal principal id — always present), plus the
 framework's `kind` / `roles` / `scopes` and, for an external-IdP caller,
 `external_id`. When a `user_resource` is supplied, the caller's **own** row adds
-profile claims (`email`, `preferred_username`, …); an unavailable claim is
-omitted, never `null`. The route reads that row directly (not through the
-`users` policy) and can only ever return the id the credential already proved, so
-an admin-only `users` surface does not block a caller from seeing its own `me`.
+profile claims — `email`, `preferred_username`, `given_name`, `family_name`,
+`name` (the stored `display_name`), `updated_at`, and `email_verified` when
+`email_verified_at` is set; an unavailable claim is omitted, never `null`. The
+framework never derives a display name, and `picture` is emitted only when the app
+passes `picture_url_for(row) -> str | None`, because an OIDC `picture` must be an
+absolute URL and the framework has no public base-URL concept.
+
+The route reads that row directly (not through the `users` policy) and can only
+ever return the id the credential already proved, so an admin-only `users`
+surface does not block a caller from seeing its own `me`.
 It is guarded by the **strict** principal dependency: an absent or invalid
 credential is a `401` regardless of the builder's posture. See
 [`examples/04_simple_roles`](https://github.com/tofarr/resourcey/tree/main/examples/04_simple_roles) / [`07_oauth`](https://github.com/tofarr/resourcey/tree/main/examples/07_oauth).

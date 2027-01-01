@@ -11,9 +11,12 @@ the schema of record and the framework infers the DTO from them.
 
 Tables
 ------
-* ``users`` — the local account.
+* ``users`` — the local account, with an optional profile (names, avatar
+  pointer, verified-at).
 * ``groups`` / ``group_users`` — a named grouping and its membership.
 * ``roles`` / ``group_roles`` — a named role and its assignment to a group.
+* ``user_roles`` — a role granted **directly** to a user, with no group in
+  between (issue #236). The store unions both routes.
 * ``role_permissions`` — the core RBAC unit: a ``resource`` name + a serialized
   :class:`~resourcey.auth.auth_policy.Policy` stored as JSON.
 * ``resource_acls`` — the **materialized ACL** escape hatch for a genuinely
@@ -30,7 +33,7 @@ from datetime import UTC, datetime
 from typing import Any, cast
 from uuid import UUID, uuid4
 
-from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, String
+from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, String, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -60,6 +63,15 @@ class RbacBase(DeclarativeBase):
 class User(RbacBase):
     """A local account. The principal a credential's ``user_id`` / ``sub`` names.
 
+    The profile columns are all optional: a deployment that needs only an
+    identity leaves them ``NULL``, and ``/me`` **omits** a claim whose column is
+    ``NULL`` rather than emitting ``null``.
+
+    ``display_name`` is stored, never derived — "first + last, else username" is
+    a product rule, so the app computes the fallback when it writes the row.
+    ``avatar_file_key`` is a **pointer**, not bytes, so the auth layer grows no
+    filestore dependency: the app owns the upload and the route.
+
     Subclass it to add columns; the resolver depends only on ``id``.
     """
 
@@ -68,6 +80,18 @@ class User(RbacBase):
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
     email: Mapped[str] = mapped_column(String(254), unique=True, index=True)
     username: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    first_name: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    last_name: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    # Left unindexed on purpose: whether a profile is searched by name is the
+    # app's call, and it can add an index in its own migration.
+    display_name: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    avatar_file_key: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    avatar_updated_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    email_verified_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     # Read by ``principal_is_active`` when a service is built with
     # ``user_resource=``, so a disabled account is rejected.
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
@@ -127,6 +151,39 @@ class GroupRole(RbacBase):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
 
 
+class UserRole(RbacBase):
+    """A role granted **directly** to a user.
+
+    Roles reach a principal two ways and the store unions them: through a group
+    (``group_users`` → ``group_roles``) and through this table. Storing a role on
+    the user is the common shape — it needs no group whose only member is that
+    user, which would pollute the group namespace and make ``groups_for()`` return
+    meaningless sets.
+
+    Both routes are strictly **additive**: there is no deny, so a direct grant and
+    a group role can never conflict.
+
+    The natural key is ``(user_id, role_id)``, enforced as a unique constraint
+    rather than a composite primary key: the REST surface addresses a row by one
+    identifier (``GET`` / ``PATCH`` / ``DELETE`` by id), so a composite key would
+    make ``user_id`` that identifier — deleting one grant would then delete every
+    direct grant the user holds. The unique constraint mirrors
+    ``ExternalIdentity``.
+    """
+
+    __tablename__ = "user_roles"
+    __table_args__ = (UniqueConstraint("user_id", "role_id", name="uq_user_role"),)
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    role_id: Mapped[UUID] = mapped_column(ForeignKey("roles.id", ondelete="CASCADE"), index=True)
+    granted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    # Nullable, so a seeded / system grant names no granting principal.
+    granted_by: Mapped[UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+
+
 class RolePermission(RbacBase):
     """The core RBAC unit: a ``resource`` name + a serialized ``Policy``.
 
@@ -177,6 +234,7 @@ RBAC_MODELS: tuple[type[Any], ...] = (
     GroupUser,
     Role,
     GroupRole,
+    UserRole,
     RolePermission,
     ResourceAcl,
 )

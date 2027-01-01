@@ -11,9 +11,10 @@ Scaling the resolution
 The resolution must stay **complete** for ``(principal, resource, action)`` — a
 disjunction cannot be evaluated from a partial view — but it must not expand
 ``K`` grants into a ``K``-term ``OR``. :class:`SqlRbacStore` therefore
-**collapses at the store**: the query is scoped to the target resource and the
-principal's groups, a ``SELECT DISTINCT`` collapses roles that share a policy, and
-many grants still collapse under the union in ``AuthorizedService``.
+**collapses at the store**: the roles the principal holds are one
+``UNION`` (direct grants plus group roles, see :func:`held_role_ids`), the query is
+scoped to the target resource, a ``SELECT DISTINCT`` collapses roles that share a
+policy, and many grants still collapse under the union in ``AuthorizedService``.
 
 The materialized ACL
 --------------------
@@ -38,11 +39,18 @@ from typing import Any
 from uuid import UUID
 
 from pydantic import ValidationError
-from sqlalchemy import Select, select
+from sqlalchemy import CompoundSelect, Select, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from resourcey.auth.auth_policy import Policy
-from resourcey.auth.auth_rbac import GroupRole, GroupUser, ResourceAcl, Role, RolePermission
+from resourcey.auth.auth_rbac import (
+    GroupRole,
+    GroupUser,
+    ResourceAcl,
+    Role,
+    RolePermission,
+    UserRole,
+)
 from resourcey.core.errors import ResourceyConfigError
 from resourcey.util.models import get_known_concrete_subclasses
 
@@ -58,6 +66,24 @@ _warned_lock = threading.Lock()
 ACL_MAX_IDS = 100
 
 
+def held_role_ids(user_id: UUID) -> Select[tuple[UUID]] | CompoundSelect[Any]:
+    """The ids of the roles ``user_id`` holds: direct grants union group roles.
+
+    A role reaches a principal through ``user_roles`` (granted to the user) or
+    through ``group_users`` → ``group_roles`` (granted to a group it is in). The
+    two are additive, so every resolution must see the union — a query that
+    looked at one route only would silently drop the other's grants. ``union``
+    (not ``union_all``) so a role held both ways appears once.
+    """
+    direct = select(UserRole.role_id).where(UserRole.user_id == user_id)
+    via_groups = (
+        select(GroupRole.role_id)
+        .join(GroupUser, GroupUser.group_id == GroupRole.group_id)
+        .where(GroupUser.user_id == user_id)
+    )
+    return direct.union(via_groups)
+
+
 class RbacStore(ABC):
     """The read seam over the stored RBAC tables.
 
@@ -67,7 +93,11 @@ class RbacStore(ABC):
 
     @abstractmethod
     async def policies_for(self, user_id: UUID, resource: str) -> list[Policy]:
-        """The policies ``user_id``'s roles grant on ``resource`` (complete)."""
+        """The policies ``user_id``'s roles grant on ``resource`` (complete).
+
+        Complete means through **both** grant routes: roles held directly
+        (``user_roles``) and roles held through a group.
+        """
         raise NotImplementedError
 
     @abstractmethod
@@ -127,15 +157,14 @@ class SqlRbacStore(RbacStore):
     async def policies_for(self, user_id: UUID, resource: str) -> list[Policy]:
         """Resolve ``user_id``'s role -> permission policies for ``resource``.
 
-        A single scoped query joins membership → role assignment → permissions.
-        ``SELECT DISTINCT`` collapses roles that share a policy. An absent grant
-        yields an empty list (fail-closed).
+        A single scoped query resolves the roles held directly **or** through a
+        group (see :func:`held_role_ids`) and joins them to their permissions for
+        the target resource. ``SELECT DISTINCT`` collapses roles that share a
+        policy. An absent grant yields an empty list (fail-closed).
         """
         stmt = (
             select(RolePermission.permission)
-            .join(GroupRole, GroupRole.role_id == RolePermission.role_id)
-            .join(GroupUser, GroupUser.group_id == GroupRole.group_id)
-            .where(GroupUser.user_id == user_id)
+            .where(RolePermission.role_id.in_(held_role_ids(user_id)))
             .where(RolePermission.resource == resource)
             .distinct()
         )
@@ -151,20 +180,15 @@ class SqlRbacStore(RbacStore):
         return frozenset(rows)
 
     async def roles_for(self, user_id: UUID) -> frozenset[str]:
-        """The names of the roles ``user_id`` holds, through its groups.
+        """The names of the roles ``user_id`` holds, however it was granted them.
 
-        One query joins membership → role assignment → role; ``SELECT DISTINCT``
-        collapses a role reached through two groups. This answers "what is this
-        principal part of", which the credential cannot (the store-backed rung
-        carries no roles), so ``/me`` can report them.
+        One query over the union of the two grant routes (see
+        :func:`held_role_ids`); the union already de-duplicates, so a role held
+        both ways appears once. This answers "what is this principal", which the
+        credential cannot (the store-backed rung carries no roles), so ``/me``
+        can report them.
         """
-        stmt = (
-            select(Role.name)
-            .join(GroupRole, GroupRole.role_id == Role.id)
-            .join(GroupUser, GroupUser.group_id == GroupRole.group_id)
-            .where(GroupUser.user_id == user_id)
-            .distinct()
-        )
+        stmt = select(Role.name).where(Role.id.in_(held_role_ids(user_id)))
         async with self._session() as session:
             rows = (await session.execute(stmt)).scalars().all()
         return frozenset(rows)

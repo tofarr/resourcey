@@ -42,6 +42,7 @@ from resourcey.auth.auth_rbac import (
     Role,
     RolePermission,
     User,
+    UserRole,
     policy_to_json,
 )
 
@@ -49,6 +50,8 @@ from resourcey.auth.auth_rbac import (
 ADMIN_USER = UUID("00000000-0000-0000-0000-0000000000a0")
 VIEWER_USER = UUID("00000000-0000-0000-0000-0000000000b0")
 AUTHOR_USER = UUID("00000000-0000-0000-0000-0000000000c0")
+# The auditor holds its role **directly**, with no group in between (issue #236).
+AUDITOR_USER = UUID("00000000-0000-0000-0000-0000000000e0")
 
 ADMINS = UUID("00000000-0000-0000-0000-000000000001")
 VIEWERS = UUID("00000000-0000-0000-0000-000000000002")
@@ -69,12 +72,19 @@ MEMBERSHIPS: dict[UUID, UUID] = {
 #: ``group id -> role name`` — a group may carry several roles.
 GROUP_ROLES: dict[UUID, str] = {ADMINS: ADMIN, VIEWERS: VIEWER, AUTHORS: AUTHOR}
 
+#: ``user id -> role name`` granted **directly** through ``user_roles``, with no
+#: group in between (issue #236). The store unions the two routes, so the auditor
+#: resolves to the same grant as a member of the viewers group — without a group
+#: whose only member it is.
+DIRECT_ROLES: dict[UUID, str] = {AUDITOR_USER: VIEWER}
+
 #: ``user id -> plaintext API key``. Only the digest of these is stored; the
 #: plaintexts are what the README's ``curl`` examples send.
 RAW_KEYS: dict[UUID, str] = {
     ADMIN_USER: "admin-key",
     VIEWER_USER: "viewer-key",
     AUTHOR_USER: "author-key",
+    AUDITOR_USER: "auditor-key",
 }
 
 def _users() -> tuple[User, ...]:
@@ -84,6 +94,14 @@ def _users() -> tuple[User, ...]:
         User(id=ADMIN_USER, email="admin@example.com", username="admin"),
         User(id=VIEWER_USER, email="viewer@example.com", username="viewer"),
         User(id=AUTHOR_USER, email="author@example.com", username="author"),
+        User(
+            id=AUDITOR_USER,
+            email="auditor@example.com",
+            username="auditor",
+            first_name="Ada",
+            last_name="Lovelace",
+            display_name="Ada Lovelace",
+        ),
     )
 
 
@@ -103,6 +121,7 @@ async def seed(maker: async_sessionmaker[AsyncSession]) -> None:
         await _add_missing(session, Group, _groups())
         await _seed_memberships(session)
         role_ids = await _seed_roles(session)
+        await _seed_direct_roles(session, role_ids)
         await _seed_permissions(session, role_ids)
         await _seed_keys(session)
         await session.commit()
@@ -131,6 +150,15 @@ async def _seed_roles(session: AsyncSession) -> dict[str, UUID]:
         if (group_id, role_ids[role_name]) not in existing:
             session.add(GroupRole(id=uuid4(), group_id=group_id, role_id=role_ids[role_name]))
     return role_ids
+
+
+async def _seed_direct_roles(session: AsyncSession, role_ids: dict[str, UUID]) -> None:
+    """Grant :data:`DIRECT_ROLES` through ``user_roles``, skipping existing pairs."""
+    existing = await _existing_pairs(session, UserRole, UserRole.user_id, UserRole.role_id)
+    for user_id, role_name in DIRECT_ROLES.items():
+        role_id = role_ids[role_name]
+        if (user_id, role_id) not in existing:
+            session.add(UserRole(id=uuid4(), user_id=user_id, role_id=role_id))
 
 
 async def _seed_permissions(session: AsyncSession, role_ids: dict[str, UUID]) -> None:

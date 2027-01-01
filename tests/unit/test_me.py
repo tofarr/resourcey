@@ -11,6 +11,11 @@ the route mounted after it — with no mocks. Covered:
 * ``external_id`` / ``kind`` / ``roles`` / ``scopes`` come off the ``Principal``;
 * profile claims are included only when the caller's own row carries a
   non-``None`` value — an unavailable claim is omitted, not ``null``;
+* ``given_name`` / ``family_name`` / ``name`` come from the stored
+  ``first_name`` / ``last_name`` / ``display_name`` columns, and
+  ``email_verified`` is the boolean a set ``email_verified_at`` asserts (#236);
+* ``picture`` is emitted only when the app supplies ``picture_url_for`` and that
+  callable answers a URL — never guessed, never ``null`` (#236);
 * ``me`` reads only the caller's own row, independent of the ``users`` policy;
 * the path is configurable and a pre-existing route wins.
 """
@@ -18,6 +23,7 @@ the route mounted after it — with no mocks. Covered:
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
@@ -50,12 +56,19 @@ API_KEY_HEADER = {API_KEY_HEADER_NAME: API_KEY}
 
 
 class Profile(BaseModel):
-    """The principal store model: the caller's own row, with optional profile fields."""
+    """The principal store model: the caller's own row, with optional profile fields.
+
+    The field names mirror ``auth_rbac.User``'s profile columns, so what is
+    exercised here is the claim mapping a real deployment gets (issue #236).
+    """
 
     id: UUID
     email: str | None = None
     username: str | None = None
-    name: str | None = None
+    first_name: str | None = None
+    last_name: str | None = None
+    display_name: str | None = None
+    email_verified_at: datetime | None = None
 
 
 def _keys() -> ApiKeysConfig:
@@ -86,6 +99,7 @@ def _app(
     user_resource: Any | None = None,
     authenticator: Authenticator | None = None,
     role_resolver: Any | None = None,
+    picture_url_for: Any | None = None,
 ) -> FastAPI:
     resource = ListResource(users, path="users")
     manifest = _manifest(users)
@@ -106,6 +120,7 @@ def _app(
         authenticator=authenticator or _authenticator(),
         user_resource=user_resource if user_resource is not None else resource,
         role_resolver=role_resolver,
+        picture_url_for=picture_url_for,
         path=path,
     )
     return app
@@ -113,7 +128,17 @@ def _app(
 
 @pytest_asyncio.fixture
 async def client() -> AsyncIterator[AsyncClient]:
-    users = [Profile(id=USER_ID, email="a@example.com", username="alice", name="Alice")]
+    users = [
+        Profile(
+            id=USER_ID,
+            email="a@example.com",
+            username="alice",
+            first_name="Ada",
+            last_name="Lovelace",
+            display_name="Ada Lovelace",
+            email_verified_at=datetime(2026, 1, 2, tzinfo=UTC),
+        )
+    ]
     app = _app(users)
     async with app.router.lifespan_context(app):
         transport = ASGITransport(app=app)
@@ -129,10 +154,15 @@ async def test_get_me_returns_oidc_shape(client: AsyncClient) -> None:
     assert body["kind"] == "service"
     assert body["roles"] == ["ADMIN"]
     assert body["scopes"] == []
-    # Profile claims come from the caller's own row.
+    # Profile claims come from the caller's own row, mapped from the stored
+    # columns (`name` is the stored `display_name`, never derived here).
     assert body["email"] == "a@example.com"
     assert body["preferred_username"] == "alice"
-    assert body["name"] == "Alice"
+    assert body["name"] == "Ada Lovelace"
+    assert body["given_name"] == "Ada"
+    assert body["family_name"] == "Lovelace"
+    # OIDC's `email_verified` is a boolean; the store keeps when it was verified.
+    assert body["email_verified"] is True
     # No external identity for a first-party credential: omitted, not null.
     assert "external_id" not in body
 
@@ -164,7 +194,16 @@ async def test_unavailable_profile_claim_is_omitted_not_null() -> None:
         async with AsyncClient(transport=transport, base_url="http://test") as c:
             body = (await c.get("/me", headers=API_KEY_HEADER)).json()
     assert body["sub"] == str(USER_ID)
-    for claim in ("email", "preferred_username", "name"):
+    for claim in (
+        "email",
+        "preferred_username",
+        "name",
+        "given_name",
+        "family_name",
+        "email_verified",
+        "updated_at",
+        "picture",
+    ):
         assert claim not in body
 
 
@@ -178,6 +217,64 @@ async def test_a_missing_store_row_still_returns_sub() -> None:
             body = (await c.get("/me", headers=API_KEY_HEADER)).json()
     assert body["sub"] == str(USER_ID)
     assert "email" not in body
+
+
+async def _body_with_picture(picture_url_for: Any | None) -> dict[str, Any]:
+    """The served body for a caller whose row carries an avatar pointer."""
+    users = [Profile(id=USER_ID, display_name="Ada Lovelace")]
+    app = _app(users, picture_url_for=picture_url_for)
+    async with app.router.lifespan_context(app):
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as c:
+            return (await c.get("/me", headers=API_KEY_HEADER)).json()
+
+
+async def test_picture_is_omitted_without_a_callable() -> None:
+    """`picture` needs an absolute URL, and the framework has no base URL.
+
+    Rather than guess one, the claim is simply absent — the caller's app opts in
+    by passing ``picture_url_for``.
+    """
+    assert "picture" not in await _body_with_picture(None)
+
+
+async def test_picture_is_omitted_when_the_callable_declines() -> None:
+    """A callable that answers ``None`` omits the claim (no avatar uploaded)."""
+    body = await _body_with_picture(lambda row: None)
+    assert "picture" not in body
+    assert body["name"] == "Ada Lovelace"
+
+
+async def test_picture_is_the_callable_answer() -> None:
+    """The callable sees the caller's own row and its answer is the claim."""
+    seen: list[str | None] = []
+
+    def picture_url_for(row: Any) -> str | None:
+        seen.append(getattr(row, "avatar_file_key", None))
+        return f"https://cdn.example.com/avatars/{row.id}"
+
+    body = await _body_with_picture(picture_url_for)
+    assert body["picture"] == f"https://cdn.example.com/avatars/{USER_ID}"
+    # The row is handed over so the app can key off its own avatar pointer.
+    assert seen == [None]
+
+
+async def test_the_name_claim_is_not_derived_from_the_parts() -> None:
+    """`name` is the stored ``display_name``, never "first + last".
+
+    Deriving it would make the claim un-editable (a user who wants "Ada L." could
+    not have it) and would disagree with what the app renders, so the framework
+    serves the column and the app computes the fallback when it writes the row.
+    """
+    users = [Profile(id=USER_ID, first_name="Ada", last_name="Lovelace")]
+    app = _app(users, user_resource=ListResource(users, path="users"))
+    async with app.router.lifespan_context(app):
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as c:
+            body = (await c.get("/me", headers=API_KEY_HEADER)).json()
+    assert body["given_name"] == "Ada"
+    assert body["family_name"] == "Lovelace"
+    assert "name" not in body
 
 
 async def test_no_user_resource_means_no_profile_claims() -> None:

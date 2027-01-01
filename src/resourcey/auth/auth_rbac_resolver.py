@@ -1,10 +1,10 @@
 """The store-backed ``PolicyResolver`` for RBAC (issue #133).
 
 :class:`RbacPolicyResolver` implements the ``PolicyResolver`` seam against the
-stored RBAC tables: for each request it resolves the authenticated principal's
-**groups → roles → permissions** for the target resource and OR-combines them
-(the union model — a ``DenyAll`` contributes nothing; an empty set is
-fail-closed).
+stored RBAC tables: for each request it resolves the roles the authenticated
+principal holds — directly (``user_roles``) or through a group — and their
+**permissions** for the target resource, OR-combining them (the union model — a
+``DenyAll`` contributes nothing; an empty set is fail-closed).
 
 Resolution: take the principal (an anonymous one resolves to the empty set), ask
 the store for the principal's groups and the resource-scoped policies, bind the
@@ -43,7 +43,10 @@ from resourcey.core.resource import Resource
 
 
 class RbacPolicyResolver(PolicyResolver):
-    """Resolve a principal's stored groups → roles → permissions, per request.
+    """Resolve a principal's stored roles (direct or via a group) → permissions.
+
+    Per request, so a grant change is visible at once unless ``cache_ttl`` says
+    otherwise.
 
     ``cache_ttl`` is the explicit freshness knob: a membership change is
     honoured no later than ``cache_ttl`` (and no later than the credential's

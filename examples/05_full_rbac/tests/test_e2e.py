@@ -16,6 +16,7 @@ Roles under test (seeded by ``full_rbac.seed``):
 * ``admin``  — full access to ``threads`` and ``messages``.
 * ``viewer`` — read-only on both.
 * ``author`` — read-only on ``threads``; **own rows only** on ``messages``.
+* ``viewer`` held **directly** by the auditor (``user_roles``, no group at all).
 * (a user with no grants authenticates but is denied everything — fail-closed.)
 """
 
@@ -36,6 +37,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from full_rbac.app import build_app
 from full_rbac.seed import (
     ADMIN_USER,
+    AUDITOR_USER,
     AUTHOR_USER,
     AUTHORS,
     VIEWER_USER,
@@ -61,6 +63,7 @@ VIEWER_KEY = "viewer-key"
 AUTHOR_KEY = "author-key"
 UNGRANTED = UUID("00000000-0000-0000-0000-0000000000d0")
 UNGRANTED_KEY = "ungranted-key"
+AUDITOR_KEY = "auditor-key"
 
 
 def _migrations_dir() -> Path:
@@ -351,6 +354,53 @@ class TestRbacResources:
 
 
 # ---------------------------------------------------------------------------
+# A role granted directly to the user (issue #236)
+# ---------------------------------------------------------------------------
+
+
+class TestDirectGrants:
+    async def test_a_directly_granted_role_authorizes_without_a_group(self, env: Env) -> None:
+        """The auditor holds ``viewer`` through ``user_roles`` — no group at all.
+
+        ``/me`` reports the role and the board is readable, so the direct grant
+        reaches both the reported identity and the authorization decision.
+        """
+        thread = await _make_thread(env.client, ADMIN_KEY, "Direct")
+        await _make_message(env.client, ADMIN_KEY, thread["id"], "visible")
+        body = (await env.client.get("/me", headers=_h(AUDITOR_KEY))).json()
+        assert body["sub"] == str(AUDITOR_USER)
+        assert body["roles"] == ["viewer"]
+        # ...and the seeded profile columns are served as OIDC claims.
+        assert body["name"] == "Ada Lovelace"
+        assert body["given_name"] == "Ada"
+        assert body["family_name"] == "Lovelace"
+        resp = await env.client.get("/messages", headers=_h(AUDITOR_KEY))
+        assert [m["text"] for m in resp.json()["items"]] == ["visible"]
+        # The grant is read-only, exactly like the group-carried viewer role.
+        assert (
+            await env.client.post(
+                "/messages",
+                json={"thread_id": thread["id"], "text": "no"},
+                headers=_h(AUDITOR_KEY),
+            )
+        ).status_code == 403
+
+    async def test_the_admin_administers_user_roles_over_rest(self, env: Env) -> None:
+        """``user_roles`` is served like any other resource, and gated by policy."""
+        page = await env.client.get(
+            "/user-roles", params={"user_id__eq": str(AUDITOR_USER)}, headers=_h(ADMIN_KEY)
+        )
+        assert page.status_code == 200
+        grants = page.json()["items"]
+        assert [grant["user_id"] for grant in grants] == [str(AUDITOR_USER)]
+        assert set(grants[0]) >= {"id", "user_id", "role_id", "granted_at"}
+        # A caller without a grant on the table sees nothing (deny = empty page).
+        assert (await env.client.get("/user-roles", headers=_h(UNGRANTED_KEY))).json()[
+            "items"
+        ] == []
+
+
+# ---------------------------------------------------------------------------
 # `me` reports the caller's stored roles (issue #235)
 # ---------------------------------------------------------------------------
 
@@ -448,6 +498,6 @@ class TestUnseededStore:
         await seed(env.maker)
         await seed(env.maker)
         assert (await env.client.get("/threads", headers=_h(ADMIN_KEY))).status_code == 200
-        # The three seeded keys, plus the fixture's ungranted one.
+        # The four seeded keys, plus the fixture's ungranted one.
         async with env.maker() as session:
-            assert len((await session.execute(select(ApiKey.id))).scalars().all()) == 4
+            assert len((await session.execute(select(ApiKey.id))).scalars().all()) == 5
