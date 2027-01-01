@@ -13,6 +13,9 @@
 //   - the User / Group / GroupUser / Role / GroupRole / RolePermission tables;
 //   - RbacPolicyResolver: user -> groups -> roles -> permissions(resource),
 //     fail-closed on an empty set;
+//   - RbacRoleResolver: the same walk asked for the roles alone -- "which roles
+//     does this principal hold?", the question ``/me`` asks (#235), which is
+//     independent of any resource;
 //   - the ported policy vocabulary: AllowAll / DenyAll / ReadOnly (the built-ins)
 //     plus Creator (own rows), GroupMember (rows of my groups) and Acl (an id
 //     set), all reducing to a row predicate;
@@ -285,6 +288,20 @@ module rbac {
       assert(resolvePolicies(1, "docs") == Set(AllowAll, ReadOnly, Acl(Set(1, 3)))),
       // On notes, only reader + user apply.
       assert(resolvePolicies(1, "notes") == Set(ReadOnly, Creator)),
+    }
+  }
+
+  // `roles_for` -- the question `/me` asks under this rung (#235) -- is
+  // `rolesForUser`: the roles a user HOLDS, independent of any resource. A role's
+  // permissions are resource-scoped; its membership is not.
+  run rolesForUserIsResourceIndependent = {
+    all {
+      // user 1's roles are the same whether or not any of them grant on the
+      // resource in question.
+      assert(rolesForUser(1) == Set("admin", "reader", "user")),
+      assert(rolesForUser(2) == Set("user")),
+      // An unknown user holds no roles -- never an implicit one.
+      assert(rolesForUser(99) == Set()),
     }
   }
 

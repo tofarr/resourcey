@@ -29,7 +29,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from enum import StrEnum
-from typing import Any
+from typing import Any, Protocol
 
 from pydantic import Field
 
@@ -122,3 +122,21 @@ class RolePolicyResolver(PolicyResolver):
         if not policies:
             return list(self.resource_defaults.get(path, self.default))
         return policies
+
+
+class RoleResolver(Protocol):
+    """The seam that answers "which roles does this principal hold?".
+
+    :attr:`Principal.roles` carries roles only when the credential transports
+    them (the simple-roles rung). A store-backed rung leaves it empty and resolves
+    the roles per request from the principal's id, so anything that *reports* a
+    principal's roles — ``/me`` — needs a way to ask. That is this protocol.
+
+    It is deliberately narrow: it answers one question, for one principal, and
+    carries no policy vocabulary. The store-backed implementation lives in
+    :mod:`resourcey.auth.auth_rbac_resolver`.
+    """
+
+    async def roles_for(self, principal: Principal) -> frozenset[str]:
+        """The role names ``principal`` holds; empty for an anonymous one."""
+        ...

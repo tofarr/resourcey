@@ -400,16 +400,18 @@ a `Principal`, and a `PolicyResolver` that maps that principal to `Policy` rules
 The built-ins are `AllowAll` / `DenyAll` / `ReadOnly` / `Owner`, with a
 per-app role vocabulary (`RolePolicyResolver`) and a store-backed RBAC resolver
 (`RbacPolicyResolver`) over `users` / `groups` / `roles` / `role_permissions` /
-`resource_acls` tables. An `AuthorizedService` enforces the reduced filter per
-action: a denied create is `403`, an out-of-scope read/update/delete is `404`,
-and a denied search/count yields an empty page / `0`.
+`resource_acls` tables — with `RbacRoleResolver` answering the narrower "which
+roles does this principal hold?" for `me`. An `AuthorizedService` enforces the
+reduced filter per action: a denied create is `403`, an out-of-scope
+read/update/delete is `404`, and a denied search/count yields an empty page /
+`0`.
 
 ### Who am I — the `me` endpoint
 
-`register_me_routes(app, authenticator=..., user_resource=...)` (issue #150)
-mounts `GET` / `POST /me` **after** `create_app`, reading the same `Authenticator`
-the app's builder uses, so it works uniformly across the API-key, cookie, and
-OAuth methods. The response is an [OIDC UserInfo](https://openid.net/specs/openid-connect-core-1_0.html#UserInfo)
+`register_me_routes(app, authenticator=..., user_resource=..., role_resolver=...)`
+(issue #150) mounts `GET` / `POST /me` **after** `create_app`, reading the same
+`Authenticator` the app's builder uses, so it works uniformly across the API-key,
+cookie, and OAuth methods. The response is an [OIDC UserInfo](https://openid.net/specs/openid-connect-core-1_0.html#UserInfo)
 object: `sub` (the caller's internal principal id — always present), plus the
 framework's `kind` / `roles` / `scopes` and, for an external-IdP caller,
 `external_id`. When a `user_resource` is supplied, the caller's **own** row adds
@@ -420,6 +422,30 @@ an admin-only `users` surface does not block a caller from seeing its own `me`.
 It is guarded by the **strict** principal dependency: an absent or invalid
 credential is a `401` regardless of the builder's posture. See
 [`examples/04_simple_roles`](https://github.com/tofarr/resourcey/tree/main/examples/04_simple_roles) / [`07_oauth`](https://github.com/tofarr/resourcey/tree/main/examples/07_oauth).
+
+`roles` is the caller's **effective** roles, which the credential cannot always
+answer on its own (issue #235). A credential-carried rung (`RolePolicyResolver`,
+the simple-roles examples) puts the roles in the credential, and omitting
+`role_resolver` reports exactly those. The store-backed rung's credential — an
+API key, a session cookie — carries **none**: the roles live in `groups` /
+`role_permissions`, so `me` would report `"roles": []` for a caller that has
+roles. Wire the store's companion resolver to answer it:
+
+```python
+from resourcey.auth.auth_me_routes import register_me_routes
+from resourcey.auth.auth_rbac_resolver import rbac_role_resolver
+
+register_me_routes(
+    app,
+    authenticator=builder.authenticator,
+    user_resource=SqlResource(User, session_manager=manager),
+    role_resolver=rbac_role_resolver(store),  # RbacRoleResolver
+)
+```
+
+The reported set is the credential's roles unioned with the resolver's — both
+feed the same authorization decision — resolved per request with no cache, so a
+membership change is visible immediately.
 
 ### OAuth / OIDC (external identity providers)
 

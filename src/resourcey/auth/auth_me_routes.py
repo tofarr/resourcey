@@ -17,6 +17,15 @@ over the OIDC claim set. Profile claims are added **only** when a
 ``user_resource`` is supplied and its row carries a non-``None`` value — an
 unavailable claim is **omitted**, never present as ``null``.
 
+**Roles.** ``roles`` is the caller's **effective** roles. Under the
+credential-carried (simple-roles) rung that is ``Principal.roles``, and passing
+no ``role_resolver`` keeps exactly that. Under a store-backed rung the credential
+carries no roles, so ``Principal.roles`` is structurally empty; a
+``role_resolver`` (e.g. ``rbac_role_resolver(store)``) answers the question from
+the store for one extra query, and its answer is unioned with the credential's
+(issue #235). Reporting the empty claim would tell a client the caller holds no
+roles — a security-relevant lie.
+
 **Not gated by the ``users`` policy.** ``me`` reads the caller's **own** row
 through the resource's own service (never an ``AuthorizedService``), so it works
 even where the ``users`` surface is admin-only. This is not an escalation: the
@@ -40,6 +49,7 @@ from resourcey.auth.auth_principal import (
     Principal,
     required_principal,
 )
+from resourcey.auth.auth_role import RoleResolver
 from resourcey.core.resource import Resource
 from resourcey.core.service import NotFoundError
 from resourcey.util.missing import MISSING
@@ -62,19 +72,25 @@ def register_me_routes(
     *,
     authenticator: Authenticator,
     user_resource: Resource[Any, Any] | None = None,
+    role_resolver: RoleResolver | None = None,
     path: str = DEFAULT_ME_PATH,
     prefix: str = "",
 ) -> APIRouter:
     """Mount the ``me`` route (``GET`` / ``POST``) on ``app_or_router``.
 
     ``user_resource`` is an optional principal store whose row enriches the body
-    with profile claims; a missing row simply omits them.
+    with profile claims; a missing row simply omits them. ``role_resolver`` is an
+    optional :class:`~resourcey.auth.auth_role.RoleResolver` for a rung whose
+    roles are **not** credential-carried: without it the body reports
+    ``principal.roles`` (the simple-roles answer), with it the body reports the
+    credential's roles unioned with the resolved ones, so a store-backed caller
+    is not told it holds no roles.
     """
     dependency = required_principal(authenticator)
     router = APIRouter(tags=["Auth"])
 
     async def me(principal: Principal = Depends(dependency)) -> dict[str, Any]:  # noqa: B008
-        body = _principal_body(principal)
+        body = _principal_body(principal, await _effective_roles(principal, role_resolver))
         body.update(await _profile_claims(user_resource, principal))
         return body
 
@@ -86,12 +102,28 @@ def register_me_routes(
     return router
 
 
-def _principal_body(principal: Principal) -> dict[str, Any]:
+async def _effective_roles(
+    principal: Principal, role_resolver: RoleResolver | None
+) -> frozenset[str]:
+    """The caller's roles as reported by ``me``.
+
+    The credential's roles are the whole answer under the simple-roles rung, so
+    ``role_resolver=None`` keeps that behaviour exactly. A resolver adds the roles
+    the principal holds in its store; the union is what authorization will see,
+    because both a ``RolePolicyResolver`` and a store-backed resolver contribute
+    to the same decision.
+    """
+    if role_resolver is None:
+        return principal.roles
+    return principal.roles | await role_resolver.roles_for(principal)
+
+
+def _principal_body(principal: Principal, roles: frozenset[str]) -> dict[str, Any]:
     """The always-present part of the body, straight off the ``Principal``."""
     body: dict[str, Any] = {
         "sub": str(principal.id),
         "kind": principal.kind.value,
-        "roles": sorted(principal.roles),
+        "roles": sorted(roles),
         "scopes": sorted(principal.scopes),
     }
     if principal.external_id is not None:

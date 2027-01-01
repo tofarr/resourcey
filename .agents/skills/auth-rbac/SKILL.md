@@ -27,7 +27,8 @@ Then `AuthorizedService` enforces the resolved policies on every action.
   decision input), `scopes` is a ceiling on *this credential*, and `roles` is
   what the *principal is part of* (sourced into a policy). `roles` is populated
   only by the credential-carried (simple-roles) rung; stored RBAC leaves it
-  empty and resolves per request from `id`.
+  empty and resolves per request from `id`. Anything that *reports* roles
+  (`me`) must therefore take a `RoleResolver`, not read `principal.roles`.
 * **`AuthResult`** — one attempt's outcome, keeping **absent** (no credential)
   and **invalid** (presented but rejected) distinguishable, plus
   `refresh_recommended` for a cookie inside its early-refresh window. A cookie
@@ -310,7 +311,11 @@ Three modules, all model-first:
   `RBAC_MODELS` and `rbac_resources(...)` expose the whole set as ordinary
   `SqlResource`s so it can be seeded / administered over REST.
 * `auth_rbac_store.py` — `RbacStore` (the read seam: `policies_for`,
-  `groups_for`, `acl_ids`, `acl_id_subquery`) and `SqlRbacStore`. Resolution
+  `groups_for`, `roles_for`, `acl_ids`, `acl_id_subquery`) and `SqlRbacStore`.
+  `roles_for` answers "which roles does this user hold?" through one
+  `group_users → group_roles → roles` join with `SELECT DISTINCT`; it is
+  resource-independent, because a role's *permissions* are resource-scoped but
+  its membership is not. Resolution
   **collapses at the store**: the query joins membership → role → permission
   filtered to the target resource, with `SELECT DISTINCT` so roles sharing a
   policy collapse. The session source is an `async_sessionmaker` or a zero-arg
@@ -331,16 +336,22 @@ Three modules, all model-first:
   `cache_ttl=None` resolves every request, so a membership change is immediate;
   a positive value bounds staleness to (at most) the credential's own
   validation threshold.
+  `RbacRoleResolver(store)` / `rbac_role_resolver(store)` is the narrow
+  companion: it answers only "which roles does this principal hold?" (the
+  `RoleResolver` protocol in `auth_role.py`), with no policy vocabulary and no
+  cache, for the one caller that *reports* a principal rather than deciding for
+  it — `me`. Do not put this lookup on the policy path; `RbacPolicyResolver`
+  already resolves what authorization needs.
 
 See `specs/rbac.qnt`.
 
 ## The `me` endpoint
 
-`register_me_routes(app, *, authenticator, user_resource=None, path="me",
-prefix="")` — mounted **after** `create_app` (a "who am I" response is not one
-of the eight standard actions, and the app owns the authenticator the route must
-agree with). It works uniformly across API-key, cookie, and OAuth with no
-method-specific code.
+`register_me_routes(app, *, authenticator, user_resource=None,
+role_resolver=None, path="me", prefix="")` — mounted **after** `create_app` (a
+"who am I" response is not one of the eight standard actions, and the app owns
+the authenticator the route must agree with). It works uniformly across API-key,
+cookie, and OAuth with no method-specific code.
 
 The body is **OIDC UserInfo**-shaped: `sub` (the internal principal id as a
 string, **always present**), plus the framework's `kind` / `roles` / `scopes`,
@@ -348,6 +359,15 @@ string, **always present**), plus the framework's `kind` / `roles` / `scopes`,
 `preferred_username`, `name`, `email_verified`, `updated_at`) read from the
 caller's **own** row of `user_resource`. An unavailable claim is **omitted**,
 never `null`.
+
+`roles` is the caller's **effective** roles, which is not always
+`principal.roles` (issue #235). A credential-carried rung puts the roles in the
+credential, so `role_resolver=None` reports exactly those. A store-backed rung's
+credential (API key, session cookie) carries **none**, so `me` would report
+`"roles": []` for a caller that has roles; pass
+`role_resolver=rbac_role_resolver(store)` and the body reports the credential's
+roles **unioned** with the resolver's answer — both feed the same authorization
+decision. Resolve per request; a membership change should be visible at once.
 
 Authorization is the crux: the route reads the row through the resource's **own**
 service, not an `AuthorizedService`, so an admin-only `users` surface does not

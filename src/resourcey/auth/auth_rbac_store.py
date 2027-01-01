@@ -1,9 +1,9 @@
 """The RBAC store seam and its SQL implementation (issue #133).
 
-:class:`RbacStore` is the **read** side of the stored RBAC model — the two
-questions a per-request resolution asks of storage: which policies do this
-principal's roles grant on this resource, and which groups is it a member of. The
-store also exposes the **materialized-ACL** escape hatch
+:class:`RbacStore` is the **read** side of the stored RBAC model — the questions a
+per-request resolution asks of storage: which policies do this principal's roles
+grant on this resource, which groups is it a member of, and which roles does it
+hold at all. The store also exposes the **materialized-ACL** escape hatch
 (:meth:`RbacStore.acl_ids` / :meth:`RbacStore.acl_id_subquery`).
 
 Scaling the resolution
@@ -42,7 +42,7 @@ from sqlalchemy import Select, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from resourcey.auth.auth_policy import Policy
-from resourcey.auth.auth_rbac import GroupRole, GroupUser, ResourceAcl, RolePermission
+from resourcey.auth.auth_rbac import GroupRole, GroupUser, ResourceAcl, Role, RolePermission
 from resourcey.core.errors import ResourceyConfigError
 from resourcey.util.models import get_known_concrete_subclasses
 
@@ -73,6 +73,11 @@ class RbacStore(ABC):
     @abstractmethod
     async def groups_for(self, user_id: UUID) -> frozenset[UUID]:
         """The ids of the groups ``user_id`` is a member of."""
+        raise NotImplementedError
+
+    @abstractmethod
+    async def roles_for(self, user_id: UUID) -> frozenset[str]:
+        """The names of the roles ``user_id`` holds, however it was granted them."""
         raise NotImplementedError
 
     @abstractmethod
@@ -141,6 +146,25 @@ class SqlRbacStore(RbacStore):
     async def groups_for(self, user_id: UUID) -> frozenset[UUID]:
         """The ids of the groups ``user_id`` belongs to."""
         stmt = select(GroupUser.group_id).where(GroupUser.user_id == user_id).distinct()
+        async with self._session() as session:
+            rows = (await session.execute(stmt)).scalars().all()
+        return frozenset(rows)
+
+    async def roles_for(self, user_id: UUID) -> frozenset[str]:
+        """The names of the roles ``user_id`` holds, through its groups.
+
+        One query joins membership → role assignment → role; ``SELECT DISTINCT``
+        collapses a role reached through two groups. This answers "what is this
+        principal part of", which the credential cannot (the store-backed rung
+        carries no roles), so ``/me`` can report them.
+        """
+        stmt = (
+            select(Role.name)
+            .join(GroupRole, GroupRole.role_id == Role.id)
+            .join(GroupUser, GroupUser.group_id == GroupRole.group_id)
+            .where(GroupUser.user_id == user_id)
+            .distinct()
+        )
         async with self._session() as session:
             rows = (await session.execute(stmt)).scalars().all()
         return frozenset(rows)

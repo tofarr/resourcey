@@ -82,7 +82,7 @@ def test_the_admin_grant_names_the_served_key_path() -> None:
 def test_build_auth_resolver_is_the_rbac_resolver() -> None:
     """The store-backed RBAC resolver is what the builder carries."""
     manager = SqlSessionManager(SqlConfig.get_instance())
-    builder, _view = build_auth(manager)
+    builder, _view, _store = build_auth(manager)
     assert isinstance(builder, AuthorizedDependencyBuilder)
     assert isinstance(builder.authenticator, ApiKeyAuthenticator)
     assert isinstance(builder.policy_resolver, RbacPolicyResolver)
@@ -107,6 +107,16 @@ async def test_me_reads_the_callers_own_stored_row(client: AsyncClient) -> None:
     assert body["sub"] == str(VIEWER_USER)
     assert body["email"] == "viewer@example.com"
     assert body["preferred_username"] == "viewer"
+
+
+async def test_me_reports_the_callers_stored_roles(client: AsyncClient) -> None:
+    """`me` (issue #235) reports the roles the store holds, not the credential.
+
+    The API key carries no roles under this rung, so `Principal.roles` is empty;
+    the route's role resolver asks the store, and the caller sees its role.
+    """
+    body = (await client.get("/me", headers={"X-API-Key": "viewer-key"})).json()
+    assert body["roles"] == ["viewer"]
 
 
 async def test_me_requires_a_credential(client: AsyncClient) -> None:

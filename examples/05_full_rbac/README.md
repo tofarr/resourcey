@@ -115,7 +115,7 @@ curl -H 'X-API-Key: author-key' localhost:8085/messages
 
 # who am I? — the caller's own stored row, OIDC UserInfo shaped
 curl -H 'X-API-Key: viewer-key' localhost:8085/me
-# {"sub":"00000000-...-0000000000b0","kind":"user","roles":[],"scopes":[],
+# {"sub":"00000000-...-0000000000b0","kind":"user","roles":["viewer"],"scopes":[],
 #  "email":"viewer@example.com","preferred_username":"viewer"}
 ```
 
@@ -130,6 +130,15 @@ The row is read through the resource's own service, **not** the `users` policy,
 so it resolves even though the served `users` table is admin-gated. An absent or
 invalid credential is a `401`. `kind` is `user` for a stored key, because the
 authenticator resolves the key's `user_id` rather than a service principal.
+
+`roles` needs one extra step here (issue #235). A stored API key carries no
+roles — they live in `group_users` / `group_roles` — so `principal.roles` is
+empty and the route would report `"roles": []` for a caller that has roles.
+The app passes `role_resolver=rbac_role_resolver(store)` (see
+`build_app`), which asks the store which roles the caller holds, per request:
+`viewer-key` reports `["viewer"]`, and a user added to a group sees the role
+immediately. `me` is the only caller of that lookup — the policy path resolves
+what authorization needs and never asks for the role *names*.
 
 ## Tests
 

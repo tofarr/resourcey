@@ -351,6 +351,39 @@ class TestRbacResources:
 
 
 # ---------------------------------------------------------------------------
+# `me` reports the caller's stored roles (issue #235)
+# ---------------------------------------------------------------------------
+
+
+class TestMeRoles:
+    async def test_me_reports_the_stored_roles(self, env: Env) -> None:
+        """The RBAC rung's credential carries no roles, so `me` asks the store.
+
+        Before the fix the body said `"roles": []` for every caller — a
+        security-relevant lie, because a client reading UserInfo would conclude
+        the caller holds nothing.
+        """
+        for key, role in ((ADMIN_KEY, "admin"), (VIEWER_KEY, "viewer"), (AUTHOR_KEY, "author")):
+            body = (await env.client.get("/me", headers=_h(key))).json()
+            assert body["roles"] == [role], key
+
+    async def test_a_user_with_no_group_holds_no_roles(self, env: Env) -> None:
+        """No membership is an empty role set, not an error or an implicit grant."""
+        body = (await env.client.get("/me", headers=_h(UNGRANTED_KEY))).json()
+        assert body["roles"] == []
+
+    async def test_a_membership_change_is_visible_immediately(self, env: Env) -> None:
+        """`me` resolves per request, like the policy path: no cross-request cache."""
+        assert (await env.client.get("/me", headers=_h(UNGRANTED_KEY))).json()["roles"] == []
+        async with env.maker() as session:
+            session.add(GroupUser(id=uuid4(), group_id=VIEWERS, user_id=UNGRANTED))
+            await session.commit()
+        assert (await env.client.get("/me", headers=_h(UNGRANTED_KEY))).json()["roles"] == [
+            "viewer"
+        ]
+
+
+# ---------------------------------------------------------------------------
 # The exposed key resource hides credential bindings
 # ---------------------------------------------------------------------------
 
