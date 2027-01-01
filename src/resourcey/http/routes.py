@@ -58,6 +58,24 @@ T = TypeVar("T", bound=BaseModel)
 logger = logging.getLogger(__name__)
 
 
+# The HTTP method(s) each action is mounted on. Kept as a table rather than
+# literals at the call sites so the safe-method invariant is testable: no
+# ``WRITE_ACTIONS`` member may appear here on a safe method (``GET`` / ``HEAD`` /
+# ``OPTIONS`` / ``TRACE``), because the transport's write guard passes safe
+# methods and ``SameSite=Lax`` still sends the session cookie on a cross-site
+# top-level navigation — a mutating ``GET`` is CSRF-able by a plain link.
+# Pinned by ``tests/unit/test_write_guards.py``.
+ACTION_METHODS: dict[Action, tuple[str, ...]] = {
+    Action.CREATE: ("POST",),
+    Action.READ: ("GET",),
+    Action.UPDATE: ("PATCH",),
+    Action.DELETE: ("DELETE",),
+    Action.SEARCH: ("GET",),
+    Action.COUNT: ("GET",),
+    Action.BATCH_READ: ("GET",),
+}
+
+
 def register_routes(
     app_or_router: FastAPI | APIRouter,
     resource: Resource[Any, Any],
@@ -435,7 +453,7 @@ def _add_create_route(
     _route(
         router,
         path,
-        ["POST"],
+        ACTION_METHODS[Action.CREATE],
         handler,
         dependencies=route_deps,
         response_model=models.create_response,
@@ -467,7 +485,7 @@ def _add_read_route(
     _route(
         router,
         f"{path}/{{id}}",
-        ["GET"],
+        ACTION_METHODS[Action.READ],
         handler,
         dependencies=route_deps,
         response_model=models.read_response,
@@ -505,7 +523,7 @@ def _add_update_route(
     _route(
         router,
         f"{path}/{{id}}",
-        ["PATCH"],
+        ACTION_METHODS[Action.UPDATE],
         handler,
         dependencies=route_deps,
         response_model=models.update_response,
@@ -531,7 +549,7 @@ def _add_delete_route(
     _route(
         router,
         f"{path}/{{id}}",
-        ["DELETE"],
+        ACTION_METHODS[Action.DELETE],
         handler,
         dependencies=route_deps,
         status_code=status.HTTP_204_NO_CONTENT,
@@ -625,7 +643,7 @@ def _add_search_route(
     _route(
         router,
         path,
-        ["GET"],
+        ACTION_METHODS[Action.SEARCH],
         handler,
         dependencies=route_deps,
         response_model=_search_page_model(models.search_response),
@@ -670,7 +688,7 @@ def _add_count_route(
     _route(
         router,
         f"{path}/count",
-        ["GET"],
+        ACTION_METHODS[Action.COUNT],
         handler,
         dependencies=route_deps,
         response_model=int,
@@ -716,7 +734,7 @@ def _add_batch_read_route(
     _route(
         router,
         f"{path}/batch-read",
-        ["GET"],
+        ACTION_METHODS[Action.BATCH_READ],
         handler,
         dependencies=route_deps,
         response_model=_list_of(models.search_response),
@@ -733,7 +751,7 @@ def _add_batch_read_route(
 def _route(
     router: APIRouter,
     path: str,
-    methods: list[str],
+    methods: Sequence[str],
     handler: Callable[..., Any],
     **kwargs: Any,
 ) -> None:
@@ -754,7 +772,7 @@ def _route(
     router.add_api_route(
         path,
         handler,
-        methods=methods,
+        methods=list(methods),
         response_model=response_model,
         dependencies=dependencies,
         **kwargs,

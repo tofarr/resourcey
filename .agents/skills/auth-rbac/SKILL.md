@@ -1,7 +1,7 @@
 ---
 name: auth-rbac
 description: Authentication and authorization — the Principal pipeline, authenticators (API key, cookie, OAuth/OIDC), the Policy vocabulary and resolvers, simple roles, stored RBAC, and the me endpoint. Load when working on auth, permissions, or identity.
-version: "2.0.0"
+version: "2.1.0"
 ---
 
 # Auth & RBAC
@@ -35,7 +35,8 @@ Then `AuthorizedService` enforces the resolved policies on every action.
   at or past its `exp` is *invalid*, not merely stale.
 * **`Authenticator`** — `authenticate(request) -> AuthResult`,
   `dependency()` (the request-cached FastAPI dependency), `challenge()` (the
-  `WWW-Authenticate` value).
+  `WWW-Authenticate` value), and `get_ambient_cookie_names()` — the cookies
+  whose *presence* makes the credential ambient (see below).
 * `optional_principal(authenticator)` / `required_principal(authenticator)`
   derive the **lenient** (anonymous on absent, 401 on invalid) and **strict**
   (401 unless authenticated) dependencies from the one `AuthResult`, both
@@ -43,7 +44,8 @@ Then `AuthorizedService` enforces the resolved policies on every action.
 * **`CompositeAuthenticator`** — an ordered chain (first authenticated wins; a
   seen-but-unauthenticated credential ⇒ invalid; else absent). Its dependency
   synthesises one `Depends(child.dependency())` parameter per child so every
-  child's security scheme stays visible.
+  child's security scheme stays visible, and it reports the **union** of its
+  children's ambient cookie names — a composite is ambient if any method is.
 * `PRINCIPAL_CTX_KEY` is the ctx key the builder publishes the authenticated
   principal under, so a resource service can read it (e.g. an `Owner`-scoped
   resource stamping the owner on a create row). It is a plain string so `core`
@@ -99,6 +101,28 @@ Mints / validates a JWE session cookie whose `sub` is the principal id and whose
 from the browser cookie's `Max-Age`; `refresh_after` is an optional margin
 before it. `SessionCookieConfig` holds the env-driven settings
 (`APP_SESSION_COOKIE_*`).
+
+### Ambient cookies and the cross-origin write guard
+
+A session cookie is an **ambient** credential: the browser attaches it to any
+request it is told to send, so another origin can borrow the caller's authority
+with a state-changing request. `Authenticator.get_ambient_cookie_names()` reports
+the cookies that make a credential ambient — empty for a caller-chosen credential
+(an API key, a bearer token), the configured cookie for `CookieAuthenticator`, the
+union of its children for `CompositeAuthenticator`.
+
+`AuthorizedDependencyBuilder.get_write_origin_policy()` forwards those names to
+the transport, which mounts `OriginGuardMiddleware` for them (see the
+`transport` skill). The names are computed **from the authenticator** on purpose:
+a separately configured cookie-name string would silently stop guarding the day
+someone renamed the cookie. Presence is what matters, not validity — an expired
+or tampered cookie still means the browser attached one.
+
+`AuthorizedDependencyBuilder.csrf_allowed_origins` is the opt-in for a front-end
+served from another origin (empty = same-origin only). Nothing here changes the
+`SameSite` default (`Lax`) or the CORS configuration: `SameSite` is site-scoped,
+so it does not separate a sibling subdomain, and CORS never vets a simple request
+— it only decides whether the attacker's JavaScript may read the reply.
 
 ### `OAuthAuthenticator` (external IdP)
 

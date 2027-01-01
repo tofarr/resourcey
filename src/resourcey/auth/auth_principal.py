@@ -172,6 +172,23 @@ class Authenticator(DiscriminatedUnionMixin, ABC):
         """
         return AUTH_CHALLENGE
 
+    def get_ambient_cookie_names(self) -> frozenset[str]:
+        """The cookies whose *presence* makes this credential ambient.
+
+        An ambient credential is one the client did not choose per request: the
+        browser attaches it to whatever request it is told to send, so another
+        origin can borrow the caller's authority. The transport's cross-origin
+        write guard needs those cookie names, and taking them from the
+        authenticator is what keeps the guard and authentication from disagreeing
+        about which cookie matters.
+
+        Empty by default: an API key or a bearer token is chosen by the caller,
+        so there is no ambient credential to abuse. Presence, not validity — an
+        expired or tampered cookie is still one the browser attached, and an
+        invalid one fails authentication on its own.
+        """
+        return frozenset()
+
 
 class CompositeAuthenticator(Authenticator):
     """An ordered chain of authenticators, tried until one authenticates.
@@ -217,6 +234,13 @@ class CompositeAuthenticator(Authenticator):
         dependency.__signature__ = inspect.Signature(parameters=parameters)  # type: ignore[attr-defined]
         dependency.__name__ = "composite_authenticator_dependency"
         return dependency
+
+    def get_ambient_cookie_names(self) -> frozenset[str]:
+        """The union of its children's: a composite is ambient if any method is."""
+        names: set[str] = set()
+        for authenticator in self.authenticators:
+            names |= authenticator.get_ambient_cookie_names()
+        return frozenset(names)
 
 
 def _combine(results: Iterable[AuthResult]) -> AuthResult:

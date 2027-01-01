@@ -211,6 +211,7 @@ def test_the_http_files_exist_without_an_init():
         "dependency_builder.py",
         "http_config.py",
         "routes.py",
+        "write_guard.py",
     }
     assert not (http / "__init__.py").exists()
 
