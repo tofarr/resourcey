@@ -48,7 +48,11 @@ from resourcey.auth.auth_principal import (
 )
 from resourcey.core.resource import Resource
 from resourcey.core.service import Service
-from resourcey.http.dependency_builder import DependencyBuilder, request_ctx
+from resourcey.http.dependency_builder import (
+    DependencyBuilder,
+    WriteOriginPolicy,
+    request_ctx,
+)
 
 
 class Posture(StrEnum):
@@ -70,6 +74,14 @@ class AuthorizedDependencyBuilder(DependencyBuilder):
     authenticator: Authenticator = ApiKeyAuthenticator()
     policy_resolver: PolicyResolver = DenyAllResolver()
     posture: Posture = Posture.REQUIRED
+    csrf_allowed_origins: frozenset[str] = frozenset()
+    """Origins allowed to make cookie-authenticated writes, beyond same-origin.
+
+    Empty (the default) means same-origin only, which needs no configuration. Set
+    this only for a front-end served from another origin — it is the same list of
+    origins the app's CORS configuration needs, and naming ``"null"`` also admits
+    an opaque ``Origin``.
+    """
 
     def with_posture(self, posture: Posture) -> AuthorizedDependencyBuilder:
         """A copy of this builder with only ``posture`` changed.
@@ -78,6 +90,18 @@ class AuthorizedDependencyBuilder(DependencyBuilder):
         rebuilding the authenticator / resolver wiring.
         """
         return self.model_copy(update={"posture": posture})
+
+    def get_write_origin_policy(self) -> WriteOriginPolicy:
+        """Enabled when the authenticator's credential is a browser-attached cookie.
+
+        The cookie names come from the authenticator rather than a separate
+        setting, so renaming the cookie cannot silently stop the guard from
+        applying to it.
+        """
+        return WriteOriginPolicy(
+            cookie_names=self.authenticator.get_ambient_cookie_names(),
+            allowed_origins=self.csrf_allowed_origins,
+        )
 
     def get_principal_dependency(self) -> Callable[..., Any] | None:
         """The authentication dependency the transport adds to every route.

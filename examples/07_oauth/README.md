@@ -64,6 +64,21 @@ only, encrypted, in `oauth_tokens`; the cookie carries an opaque handle. Our
 session `exp` matches the IdP token's expiry (the provider is authoritative), and
 the browser `Max-Age` is clamped down to it.
 
+### Cross-origin writes
+
+A session cookie is ambient: the browser attaches it to whatever request it is
+told to send, so a page on another origin can borrow the caller's authority with
+a state-changing request. Because this app's builder composes a
+`CookieAuthenticator` into a `CompositeAuthenticator`, the framework's
+`OriginGuardMiddleware` is mounted for it automatically — an unsafe request
+(`POST` / `PATCH` / `DELETE`) carrying the session cookie from another origin is
+refused with `403 forbidden` before the handler runs, while a same-origin browser,
+a non-browser client (no `Origin`, no `Sec-Fetch-Site`), and a bearer-token caller
+without the cookie all keep working. `SameSite=Lax` is not the fix (a sibling
+subdomain is same-site) and neither is CORS (a form POST is never preflighted);
+the guard is. A front-end served from another origin opts in with
+`csrf_allowed_origins=[...]`.
+
 ### Ephemeral flow state
 
 `state` and the PKCE verifier are seconds-lived and single-use, so they are

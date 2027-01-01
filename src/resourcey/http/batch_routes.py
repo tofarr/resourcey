@@ -51,6 +51,7 @@ from resourcey.core.errors import InvalidInputError
 from resourcey.core.manifest import Manifest
 from resourcey.core.resource import Resource
 from resourcey.core.service import (
+    WRITE_ACTIONS,
     Action,
     Create,
     Delete,
@@ -206,10 +207,6 @@ class _BatchTarget:
         self.id_type = _id_python_type(self.models, self.id_field)
 
 
-# The actions a resource must declare at least one of to be a batch-edit target.
-_WRITE_ACTIONS: frozenset[Action] = frozenset({Action.CREATE, Action.UPDATE, Action.DELETE})
-
-
 def _batch_targets(manifest: Manifest) -> dict[str, _BatchTarget]:
     """The exposed resources that admit a write, keyed by path segment.
 
@@ -223,7 +220,7 @@ def _batch_targets(manifest: Manifest) -> dict[str, _BatchTarget]:
         if exposed is None:
             continue
         actions = normalize_actions(exposed.get_supported_actions())
-        if actions.isdisjoint(_WRITE_ACTIONS):
+        if actions.isdisjoint(WRITE_ACTIONS):
             continue
         targets[exposed.get_resource_path()] = _BatchTarget(exposed, actions)
     return targets

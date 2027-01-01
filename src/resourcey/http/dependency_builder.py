@@ -31,6 +31,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator, Callable, MutableMapping
+from dataclasses import dataclass
 from typing import Any, TypeVar, cast
 
 from fastapi import Request
@@ -43,6 +44,30 @@ T = TypeVar("T")
 
 # The key under which a request's call-scoped ctx lives on ``request.state``.
 _CTX_STATE_KEY = "resourcey_ctx"
+
+
+@dataclass(frozen=True)
+class WriteOriginPolicy:
+    """What the transport's cross-origin write guard needs to know.
+
+    ``cookie_names`` are the cookies whose *presence* makes a credential
+    ambient: a browser attaches them to whatever request it is told to send, so
+    another origin can borrow the caller's authority. Empty means the guard is
+    not mounted at all — a caller-chosen credential (an API key, a bearer token)
+    is not ambient, and blocking those clients would be a false positive.
+
+    ``allowed_origins`` is the explicit cross-origin opt-in for a front-end
+    served from a different host; empty means same-origin only. ``"null"``
+    allows an opaque ``Origin``.
+    """
+
+    cookie_names: frozenset[str] = frozenset()
+    allowed_origins: frozenset[str] = frozenset()
+
+    @property
+    def enabled(self) -> bool:
+        """Whether the guard should be mounted (the credential is ambient)."""
+        return bool(self.cookie_names)
 
 
 class DependencyBuilder(DiscriminatedUnionMixin, ABC):
@@ -65,6 +90,16 @@ class DependencyBuilder(DiscriminatedUnionMixin, ABC):
         no double authentication.
         """
         return None
+
+    def get_write_origin_policy(self) -> WriteOriginPolicy:
+        """The cross-origin write guard's policy; disabled by default.
+
+        The app assembly mounts the guard only when this names a cookie. The
+        builder is the seam because ``http`` must not import ``auth``: the
+        app already supplies an auth-aware builder, which is what carries the
+        authenticator's cookie names down to the transport.
+        """
+        return WriteOriginPolicy()
 
     async def build_service(
         self, request: Request, resource: Resource[Any, Any]

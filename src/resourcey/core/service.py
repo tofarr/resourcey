@@ -64,6 +64,13 @@ class Action(enum.StrEnum):
     BATCH_READ = "batch_read"
 
 
+# The actions that change stored state; a resource advertising none of them is
+# read-only. The transport mounts none of these on a safe HTTP method (see
+# ``http.routes.ACTION_METHODS``): ``SameSite=Lax`` still sends the cookie on a
+# cross-site top-level navigation, so a mutating ``GET`` is CSRF-able by a link.
+WRITE_ACTIONS: frozenset[Action] = frozenset({Action.CREATE, Action.UPDATE, Action.DELETE})
+
+
 # The shape of a custom action name: lowercase, so it compares equal to a wire
 # value and sorts predictably in an error message.
 CUSTOM_ACTION_PATTERN = re.compile(r"[a-z][a-z0-9_]*")

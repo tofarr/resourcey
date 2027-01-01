@@ -1,7 +1,7 @@
 ---
 name: transport
 description: HTTP assembly — create_app / add_to_app, the DependencyBuilder seam, register_routes and the action-to-route mapping, the error envelope, and cache header emission. Load when changing routes, app wiring, or the request path.
-version: "2.0.0"
+version: "2.1.0"
 ---
 
 # The transport layer
@@ -44,6 +44,10 @@ authentication as well as authorization.
   scheme is declared without changing the route signature. It guards the route
   without becoming a declared parameter, and the authenticated result is cached
   per request, so there is no double authentication.
+* `get_write_origin_policy()` returns a `WriteOriginPolicy`
+  (`cookie_names`, `allowed_origins`); the app assembly mounts
+  `OriginGuardMiddleware` only when `cookie_names` is non-empty (see *Write
+  guards*). Default: disabled — no middleware.
 * `request_ctx(request)` owns the call-scoped mapping on `request.state`
   (key `resourcey_ctx`), shared by every resource in one request — which is what
   makes the storage-ownership rule work.
@@ -57,7 +61,76 @@ request.
 
 Builders compose: `AuthorizedDependencyBuilder` (auth + policy) and
 `TriggeredDependencyBuilder` (triggers, wrapping an `inner` builder) both take
-the same slot, and either order is the app's choice.
+the same slot, and either order is the app's choice. A wrapper **must** delegate
+`get_principal_dependency()` and `get_write_origin_policy()` to its inner
+builder — a wrapper that shadowed either would silently drop authentication or
+the write guard for every app it wraps.
+
+## Write guards
+
+`src/resourcey/http/write_guard.py` holds the guard every app with an ambient
+credential gets. It is structural rather than configuration, because a session
+cookie makes the credential ambient and neither `SameSite` nor CORS answers
+that: `SameSite` is **site**-scoped, so a sibling subdomain is same-site, and a
+CORS allowlist never sees a simple request (a form POST or a `multipart/form-data`
+upload is not preflighted — the browser sends it, the server executes it, and
+CORS only decides whether the attacker's JavaScript may read the reply).
+
+`OriginGuardMiddleware` is mounted by `add_to_app`, so it wraps every route —
+including the ones registered after the assembly (`files`, `/oauth/*`, `me`) and
+the app-level `POST /batch-edit`. It refuses **before** the handler runs, with
+the standard error envelope and a `403 forbidden`.
+
+Two conditions gate it:
+
+1. **Unsafe method only.** `GET` / `HEAD` / `OPTIONS` / `TRACE` pass straight
+   through: reads are not this control's surface, and a preflight must reach
+   `CORSMiddleware` to be answered.
+2. **The request must carry the app's session cookie** — presence, not validity.
+   An expired or tampered cookie still means the browser attached an ambient
+   credential, and an invalid one fails authentication on its own. No session
+   cookie means no borrowed authority, so a machine client, a webhook, and a
+   genuinely public route keep working with no second configuration entry.
+
+The per-request decision:
+
+| Request | Verdict |
+|---|---|
+| safe method | pass |
+| no session cookie | pass |
+| neither `Origin` nor `Sec-Fetch-Site` | pass — a server or CLI, not a browser |
+| `Sec-Fetch-Site: same-origin` / `none` | pass |
+| `Origin` host == `Host` | pass — the scheme is ignored, so a TLS-terminating proxy does not make every write look cross-origin |
+| `Origin` in `csrf_allowed_origins` | pass — the explicit cross-origin opt-in |
+| `Origin: null` | reject, unless `"null"` is named in the allowlist |
+| `Sec-Fetch-Site: same-site` / `cross-site` | reject |
+
+* The **cookie names come from the authenticator**
+  (`Authenticator.get_ambient_cookie_names()`): empty for a caller-chosen
+  credential, the configured cookie for `CookieAuthenticator`, the union of its
+  children for `CompositeAuthenticator`. A separately configured cookie-name
+  string would silently stop guarding the day someone renamed one.
+* **An API-key-only or bearer-only app gets no middleware at all**: its
+  credential is chosen per request, so blocking those clients would be a false
+  positive. `OpenDependencyBuilder` reports a disabled policy for the same reason.
+* `AuthorizedDependencyBuilder.csrf_allowed_origins` is the opt-in for a
+  front-end served from another origin; empty (the default) means same-origin
+  only, which needs no configuration.
+* A refusal logs `Origin`, `Host` and `Sec-Fetch-Site`, because a bare `403`
+  leaves an operator guessing and the usual cause is a deployment detail — a
+  proxy that rewrites `Host`, or a front-end that moved to a new host.
+
+**The safe-method skip is only honest while no write is mounted on a safe
+method.** `SameSite=Lax` still sends the cookie on a cross-site top-level
+navigation, so a mutating `GET` is CSRF-able by a plain link. `ACTION_METHODS` (in
+`routes.py`) is the single table mapping each action to its method(s), and
+`tests/unit/test_write_guards.py` pins that no `WRITE_ACTIONS` member appears
+there on a safe method — plus a behavioural test that the safe routes write
+nothing.
+
+Out of scope, deliberately: **reads and exfiltration**. An attacker's page can
+still make the victim's browser `GET` a resource and leak the response through a
+side channel; this guard covers unsafe methods only.
 
 ## register_routes
 
@@ -96,6 +169,9 @@ The action → shape mapping:
 | `search` | GET | `/{resource}` | query params | `search_response` page | 200 |
 | `count` | GET | `/{resource}/count` | filter query params | bare integer | 200 |
 | `batch_read` | GET | `/{resource}/batch-read` | repeated `id` params | list of `search_response` | 200 |
+
+The method column is the `ACTION_METHODS` table in `routes.py`, not a literal at
+each call site, so the safe-method invariant above has one place to be checked.
 
 `create` maps to `create_response` (not read) so a one-time-reveal field
 survives. Services return DTOs; the transport **projects** them onto the REST

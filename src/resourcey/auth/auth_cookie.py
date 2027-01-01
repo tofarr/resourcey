@@ -176,6 +176,10 @@ class CookieAuthenticator(Authenticator):
         dependency.__name__ = "cookie_authenticator_dependency"
         return dependency
 
+    def get_ambient_cookie_names(self) -> frozenset[str]:
+        """The configured cookie name: the browser attaches it, not the caller."""
+        return frozenset({self.cookie_name})
+
 
 def _string_claims(claims: dict[str, Any]) -> dict[str, str]:
     """The claims as a ``str -> str`` mapping for :attr:`Principal.claims`.

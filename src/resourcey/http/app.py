@@ -23,8 +23,9 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from resourcey.core.manifest import Manifest
 from resourcey.http.batch_routes import DEFAULT_BATCH_PATH, register_batch_routes
-from resourcey.http.dependency_builder import DependencyBuilder
+from resourcey.http.dependency_builder import DependencyBuilder, OpenDependencyBuilder
 from resourcey.http.routes import register_error_handlers, register_routes
+from resourcey.http.write_guard import OriginGuardMiddleware
 
 DEFAULT_APP_TITLE = "Resourcey API"
 DEFAULT_APP_VERSION = "0.1.0"
@@ -133,21 +134,38 @@ def add_to_app(
     ``batch_edit`` / ``batch_edit_path`` / ``batch_edit_max_edits`` control the
     app-level cross-resource ``POST /batch-edit``; see :func:`create_app`.
     """
+    builder = dependency_builder if dependency_builder is not None else OpenDependencyBuilder()
+    _configure_write_guard(app, builder)
     register_error_handlers(app)
     for resource in manifest.resources:
-        register_routes(
-            app, resource, prefix=prefix, dependency_builder=dependency_builder, tags=tags
-        )
+        register_routes(app, resource, prefix=prefix, dependency_builder=builder, tags=tags)
     if batch_edit:
         register_batch_routes(
             app,
             manifest,
             path=batch_edit_path,
             prefix=prefix,
-            dependency_builder=dependency_builder,
+            dependency_builder=builder,
             max_edits=batch_edit_max_edits,
             tags=tags,
         )
+
+
+def _configure_write_guard(app: FastAPI, builder: DependencyBuilder) -> None:
+    """Mount the cross-origin write guard when the builder's credential is ambient.
+
+    Only a cookie makes a credential ambient, so an API-key-only or bearer-only
+    app gets no middleware at all: its credential is chosen per request, and
+    blocking those clients would be a false positive.
+
+    Added here rather than in :func:`create_app` because it must wrap **every**
+    route, including ones registered after the assembly (``files``,
+    ``/oauth/*``, ``me``); a middleware wraps the whole app, not the routes that
+    existed when it was added.
+    """
+    policy = builder.get_write_origin_policy()
+    if policy.enabled:
+        app.add_middleware(OriginGuardMiddleware, policy=policy)
 
 
 def _lifespan(manifest: Manifest) -> Callable[[FastAPI], Any]:

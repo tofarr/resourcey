@@ -463,6 +463,52 @@ the whole subsystem in one call and `register_oauth_routes` mounts the
 interactive login / callback / refresh flow (BFF session, PKCE). See
 [`examples/07_oauth`](https://github.com/tofarr/resourcey/tree/main/examples/07_oauth).
 
+### Cross-origin write protection
+
+A session cookie is an **ambient** credential: the browser attaches it to any
+request it is told to send, so a page on another origin can make the victim's
+browser perform a state-changing request with the victim's identity. Two
+controls people assume cover this do not. `SameSite` is **site**-scoped, not
+origin-scoped — the default `Lax` stops a cross-site form POST, but
+`evil.example.com` and `app.example.com` are same-site, and an app on
+`SameSite=None` (some OAuth flows need it) loses even that. And a CORS allowlist
+never sees the request: a form POST or a `multipart/form-data` upload is a CORS
+*simple* request, so the browser sends it, the server executes it, and CORS only
+decides whether the attacker's JavaScript may read the reply.
+
+`OriginGuardMiddleware` (mounted by `create_app` / `add_to_app`) therefore refuses
+an unsafe request (`POST` / `PATCH` / `DELETE`) that carries the app's session
+cookie and was started by another origin, with the standard error envelope and a
+`403 forbidden`, before any handler runs. Same-origin needs no configuration; a
+front-end on another origin opts in with
+`AuthorizedDependencyBuilder(csrf_allowed_origins=["https://app.example.com"])`.
+It is mounted only when the authenticator names an ambient cookie
+(`Authenticator.get_ambient_cookie_names()`), so an API-key-only or bearer-only
+app is untouched, and a request with no session cookie passes — a machine client,
+a webhook, and a public route all keep working.
+
+The decision, per request:
+
+| Request | Verdict |
+|---|---|
+| safe method (`GET` / `HEAD` / `OPTIONS` / `TRACE`) | pass |
+| no session cookie on the request | pass |
+| neither `Origin` nor `Sec-Fetch-Site` | pass — a server or CLI, not a browser |
+| `Sec-Fetch-Site: same-origin` / `none` | pass |
+| `Origin` host == `Host` | pass — the scheme is ignored, so a TLS-terminating proxy does not make every write look cross-origin |
+| `Origin` in `csrf_allowed_origins` | pass — the explicit cross-origin opt-in |
+| `Origin: null` | reject, unless `"null"` is named in the allowlist |
+| `Sec-Fetch-Site: same-site` / `cross-site` | reject |
+
+A refusal logs `Origin`, `Host` and `Sec-Fetch-Site`: the usual cause is a
+deployment detail — a proxy that rewrites `Host`, or a front-end that moved to a
+new host. `SameSite` keeps its `Lax` default and the CORS configuration is
+unchanged; this guard is the control, not a replacement for either.
+
+Reads are out of scope: an attacker's page can still make the victim's browser
+`GET` a resource and leak the response through a side channel. This covers
+state-changing requests only.
+
 ### Custom policies
 
 Subclassing `Policy` is a supported extension point; no framework change is

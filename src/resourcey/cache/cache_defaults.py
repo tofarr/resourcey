@@ -31,14 +31,11 @@ from resourcey.cache.cache_strategy import (
     OptimisticCacheStrategy,
 )
 from resourcey.core.dto import RestModels
-from resourcey.core.service import Action
+from resourcey.core.service import WRITE_ACTIONS, Action
 from resourcey.core.service import CacheStrategy as CoreCacheStrategy
 
 # The freshness window a read-only resource gets by default (seconds).
 DEFAULT_READ_ONLY_EXPIRE_IN = 600
-
-# The write actions: a resource advertising none of these is read-only.
-_WRITE_ACTIONS: frozenset[Action] = frozenset({Action.CREATE, Action.UPDATE, Action.DELETE})
 
 
 def is_read_only(supported_actions: frozenset[Action]) -> bool:
@@ -50,7 +47,7 @@ def is_read_only(supported_actions: frozenset[Action]) -> bool:
     declares a ``use`` capability. That is the conservative choice — a custom
     action never invalidates a cached read.
     """
-    return supported_actions.isdisjoint(_WRITE_ACTIONS)
+    return supported_actions.isdisjoint(WRITE_ACTIONS)
 
 
 def default_cache_strategy(
