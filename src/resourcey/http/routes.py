@@ -49,7 +49,6 @@ from resourcey.core.service import (
 )
 from resourcey.http.dependency_builder import DependencyBuilder, OpenDependencyBuilder
 from resourcey.http.http_config import RequestLimitsConfig
-from resourcey.http.write_guard import require_json_body
 from resourcey.util.missing import MISSING
 from resourcey.util.naming import humanize, pluralize
 from resourcey.util.search_filter import SEPARATOR, SearchFilter, build_filter
@@ -117,9 +116,6 @@ def register_routes(
     # operation; a builder without one (the default) contributes nothing.
     auth_dep = builder.get_principal_dependency()
     route_deps = [Depends(auth_dep)] if auth_dep is not None else None
-    # Writes declare their body contract, so a form encoding is refused with a
-    # stated error rather than by an incidental body-parse failure.
-    write_deps = [*(route_deps or []), Depends(require_json_body)]
     supported = normalize_actions(exposed.get_supported_actions())
     strategy = exposed.get_cache_strategy()
     # Read once here, never per request: a request cap is a deployment setting,
@@ -150,7 +146,7 @@ def register_routes(
         )
     if Action.CREATE in supported:
         _add_create_route(
-            router, path, models, dto_model, service_dep, strategy, resource_name, write_deps
+            router, path, models, dto_model, service_dep, strategy, resource_name, route_deps
         )
     if Action.READ in supported:
         _add_read_route(
@@ -167,7 +163,7 @@ def register_routes(
             service_dep,
             strategy,
             resource_name,
-            write_deps,
+            route_deps,
         )
     if Action.DELETE in supported:
         _add_delete_route(router, path, id_type, service_dep, resource_name, route_deps)

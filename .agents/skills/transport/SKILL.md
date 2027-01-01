@@ -64,9 +64,10 @@ the same slot, and either order is the app's choice.
 
 ## Write guards
 
-`src/resourcey/http/write_guard.py` holds the two guards every generated write
-gets; both are structural, because a cookie makes the credential ambient and
-neither `SameSite` nor CORS answers that (site-scoped vs. preflighted-only).
+`src/resourcey/http/write_guard.py` holds the guard every generated write gets.
+It is structural rather than configuration, because a cookie makes the
+credential ambient and neither `SameSite` nor CORS answers that (site-scoped
+vs. preflighted-only).
 
 * **`OriginGuardMiddleware`** rejects an unsafe method (`POST` / `PUT` / `PATCH`
   / `DELETE`) with the `403` error envelope when `Sec-Fetch-Site` is
@@ -81,12 +82,6 @@ neither `SameSite` nor CORS answers that (site-scoped vs. preflighted-only).
   outermost, it also refuses a cross-origin simple request that CORS would
   merely have withheld the *response* to, and it logs the offending `Origin` /
   `Host` pair, because the usual cause is a proxy that rewrites `Host`.
-* **`require_json_body`** is a dependency on every write route (`create`,
-  `update`, `batch-edit`): `Content-Type` must be `application/json` or a
-  `+json` vendor type, else `400`. It pins "a browser form cannot reach a write"
-  to a stated contract instead of a side effect of FastAPI's body parsing. The
-  `files` upload route is the deliberate `multipart` exception, so a write that
-  *is* a form must be a hand-written route that says so.
 
 Safe methods are reserved for reads: `ACTION_METHODS` (in `routes.py`) mounts
 each action on exactly one method, and none of the writes is on `GET`/`HEAD` —
@@ -132,8 +127,7 @@ The action → shape mapping:
 | `count` | GET | `/{resource}/count` | filter query params | bare integer | 200 |
 | `batch_read` | GET | `/{resource}/batch-read` | repeated `id` params | list of `search_response` | 200 |
 
-Every write row above is reached only through `Content-Type: application/json`
-(see *Write guards*). `create` maps to `create_response` (not read) so a
+`create` maps to `create_response` (not read) so a
 one-time-reveal field survives. Services return DTOs; the transport **projects** them onto the REST
 model, dropping `MISSING`.
 

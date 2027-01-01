@@ -1,4 +1,4 @@
-"""The write-path guards: an origin check on unsafe methods, and a JSON body contract.
+"""The write-path guard: an origin check on unsafe methods.
 
 A cookie authenticator makes the credential ambient, so a write another origin
 talks the browser into sending is a write the victim performs. ``SameSite`` does
@@ -386,62 +386,6 @@ async def test_a_guard_with_no_cookie_names_blocks_nothing():
     }
     await middleware(scope, None, None)
     assert seen == ["/files"]
-
-
-# ---------------------------------------------------------------------------
-# The JSON body contract
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_a_create_body_must_be_json():
-    async with _client(_builder()) as client:
-        for content_type in ("text/plain", "application/x-www-form-urlencoded", None):
-            headers = {"Content-Type": content_type} if content_type else {}
-            response = await client.post(WRITE_PATH, content='{"name":"form"}', headers=headers)
-            assert response.status_code == 400, content_type
-        assert await _names(client) == []
-
-
-@pytest.mark.asyncio
-async def test_an_update_body_must_be_json():
-    async with _client(_builder()) as client:
-        widget_id = (await client.post(WRITE_PATH, json={"name": "keep"})).json()["id"]
-        response = await client.patch(
-            f"{WRITE_PATH}/{widget_id}",
-            content='{"name":"form"}',
-            headers={"Content-Type": "text/plain"},
-        )
-        assert response.status_code == 400
-        assert await _names(client) == ["keep"]
-
-
-@pytest.mark.asyncio
-async def test_a_batch_edit_body_must_be_json():
-    async with _client(_builder()) as client:
-        response = await client.post(
-            "/batch-edit", content="[]", headers={"Content-Type": "text/plain"}
-        )
-        assert response.status_code == 400
-
-
-@pytest.mark.asyncio
-async def test_a_vendor_json_media_type_is_accepted():
-    async with _client(_builder()) as client:
-        response = await client.post(
-            WRITE_PATH,
-            content='{"name":"vendor"}',
-            headers={"Content-Type": "application/vnd.api+json"},
-        )
-        assert response.status_code == 201
-
-
-@pytest.mark.asyncio
-async def test_a_delete_needs_no_body():
-    async with _client(_builder()) as client:
-        widget_id = (await client.post(WRITE_PATH, json={"name": "gone"})).json()["id"]
-        response = await client.delete(f"{WRITE_PATH}/{widget_id}")
-        assert response.status_code == 204
 
 
 # ---------------------------------------------------------------------------

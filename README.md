@@ -469,13 +469,11 @@ A request with neither header (a server, a CLI) passes: it carries no ambient
 credential to borrow. An API-key / bearer app gets no guard, because its
 credential is chosen per request rather than attached by the browser.
 
-Two further rules hold on the generated surface. A write requires
-`Content-Type: application/json` — the `files` upload is the one deliberate
-`multipart` exception — so FastAPI's refusal to decode a form body is a stated
-contract rather than an accident of the pinned version. And safe methods are
-reserved for reads: no action is mounted on `GET`/`HEAD` that changes state,
-because `SameSite=Lax` **does** send the cookie on a cross-site top-level
-navigation, which makes a mutating `GET` CSRF-able by a plain link. Keep that
+One further rule holds on the generated surface: safe methods are reserved for
+reads, and no action is mounted on `GET`/`HEAD` that changes state. The guard
+skips safe methods, so this is what keeps it sound — and `SameSite=Lax` **does**
+send the cookie on a cross-site top-level navigation, which makes a mutating
+`GET` CSRF-able by a plain link. Keep that
 true in hand-written routes; nothing can enforce it for you.
 
 Setting `APP_SESSION_COOKIE_SAMESITE=none` now logs a warning when the config

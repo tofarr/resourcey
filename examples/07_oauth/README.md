@@ -72,8 +72,7 @@ victim makes. Because this app's authenticator is a `CompositeAuthenticator`
 holding a `CookieAuthenticator`, the builder reports the session cookie name and
 `create_app` mounts `OriginGuardMiddleware`: an unsafe method that carries that
 cookie and whose `Sec-Fetch-Site` is `cross-site` (or whose `Origin` names
-another host) is a `403`, and every generated write requires
-`Content-Type: application/json`. A same-origin browser client needs no
+another host) is a `403`. A same-origin browser client needs no
 configuration; a cross-origin front-end would name itself in
 `AuthorizedDependencyBuilder(csrf_allowed_origins=[...])`.
 

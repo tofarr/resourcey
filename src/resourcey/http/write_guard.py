@@ -33,11 +33,6 @@ A rejection is logged with the offending ``Origin`` / ``Host`` pair, because the
 cause is usually a deployment detail — a proxy that rewrites ``Host``, a front-end
 that moved — and a bare ``403`` gives the operator nothing to go on.
 
-:func:`require_json_body` is the second half: a generated write route accepts
-``application/json`` and nothing else. It turns FastAPI's incidental refusal to
-decode a ``text/plain`` body into a stated contract, so the invariant survives a
-FastAPI upgrade or a hand-written route.
-
 This module is part of ``resourcey.http``; it imports no code outside the
 framework.
 """
@@ -46,12 +41,9 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import Request
 from fastapi.responses import JSONResponse
 from starlette.datastructures import Headers
 from starlette.types import ASGIApp, Receive, Scope, Send
-
-from resourcey.core.errors import InvalidInputError
 
 logger = logging.getLogger(__name__)
 
@@ -133,24 +125,6 @@ def _carries_session_cookie(headers: Headers, cookie_names: frozenset[str]) -> b
     if raw is None:
         return False
     return any(part.strip().partition("=")[0] in cookie_names for part in raw.split(";"))
-
-
-def require_json_body(request: Request) -> None:
-    """Reject a write whose body is not JSON (a FastAPI dependency).
-
-    A ``multipart/form-data`` upload is the one deliberate exception, and it is
-    mounted by hand in ``resourcey.filestore`` rather than generated here.
-    """
-    content_type = request.headers.get("content-type")
-    if content_type is None or not _is_json_content_type(content_type):
-        raise InvalidInputError(
-            "This endpoint requires a JSON body with Content-Type: application/json"
-        )
-
-
-def _is_json_content_type(raw: str) -> bool:
-    maintype, _, subtype = raw.partition(";")[0].strip().lower().partition("/")
-    return maintype == "application" and (subtype == "json" or subtype.endswith("+json"))
 
 
 def _write_is_trusted(headers: Headers, allowed_origins: frozenset[str]) -> bool:

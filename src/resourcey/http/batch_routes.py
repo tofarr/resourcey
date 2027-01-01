@@ -72,7 +72,6 @@ from resourcey.http.routes import (
     _project,
     _route,
 )
-from resourcey.http.write_guard import require_json_body
 from resourcey.util.search_filter import SearchFilter
 
 DEFAULT_BATCH_PATH = "/batch-edit"
@@ -146,8 +145,6 @@ def register_batch_routes(
     response = _batch_response_body(targets)
     auth_dep = builder.get_principal_dependency()
     route_deps = [Depends(auth_dep)] if auth_dep is not None else None
-    # A batch is a write like any other: JSON in, nothing else.
-    write_deps = [*(route_deps or []), Depends(require_json_body)]
 
     async def handler(request: Request, payload: Any) -> Any:
         # A node arrives as its ``*EditNodes`` root model; the edit itself is its root.
@@ -168,7 +165,7 @@ def register_batch_routes(
         "/" + path.strip("/"),
         ["POST"],
         handler,
-        dependencies=write_deps,
+        dependencies=route_deps,
         response_model=response,
         summary="Batch edit across resources",
         description=(
