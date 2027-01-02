@@ -388,6 +388,7 @@ def test_the_auth_files_exist_without_an_init():
         "auth_rbac_resolver.py",
         "auth_rbac_store.py",
         "auth_role.py",
+        "auth_session.py",
     }
     assert not (auth / "__init__.py").exists()
 

@@ -24,6 +24,12 @@ When ``user_resource`` is set, a cookie is only as good as the principal it
 names: a disabled or deleted user authenticates as *invalid*, so disabling an
 account takes effect immediately instead of when the cookie lapses.
 
+When ``session_store`` is set (issue #237), the cookie is also only as good as
+the **server-side session** its ``sid`` claim names: a missing, revoked or
+expired row is *invalid*, and ``last_seen_at`` is refreshed at most once per
+``touch_interval``. With no store the cookie stays stateless — valid until
+``exp`` — exactly as before, so the store is opt-in.
+
 This module is part of ``resourcey.auth``; it imports only lower framework layers.
 """
 
@@ -35,7 +41,7 @@ from typing import Any
 from uuid import UUID
 
 from fastapi import Request
-from pydantic import ConfigDict
+from pydantic import ConfigDict, Field
 
 from resourcey.auth.auth_principal import (
     Authenticator,
@@ -45,27 +51,17 @@ from resourcey.auth.auth_principal import (
     principal_is_active,
 )
 from resourcey.auth.auth_role import roles_from_credential
+from resourcey.auth.auth_session import (
+    DEFAULT_TOUCH_INTERVAL,
+    EXP_CLAIM,
+    ROLES_CLAIM,
+    SUB_CLAIM,
+    SessionStore,
+    session_id_from_claims,
+    token_is_expired,
+)
 from resourcey.encryption.encryption_service import EncryptionService
-
-SUB_CLAIM = "sub"
-EXP_CLAIM = "exp"
-ROLES_CLAIM = "roles"
-
-
-def token_is_expired(claims: dict[str, Any], *, now: datetime | None = None) -> bool:
-    """Whether the JWE's ``exp`` has passed.
-
-    A missing or malformed ``exp`` counts as expired: a credential with no
-    expiry is a credential with no bound.
-    """
-    exp = claims.get(EXP_CLAIM)
-    if exp is None:
-        return True
-    try:
-        expires_at = datetime.fromtimestamp(float(exp), tz=UTC)
-    except (TypeError, ValueError, OSError, OverflowError):
-        return True
-    return (now if now is not None else datetime.now(UTC)) >= expires_at
+from resourcey.http.dependency_builder import request_ctx
 
 
 class CookieAuthenticator(Authenticator):
@@ -75,7 +71,9 @@ class CookieAuthenticator(Authenticator):
     an optional extra margin before ``exp``, so a caller can refresh early.
     ``user_resource`` (optional) re-checks that the named principal still exists
     and is enabled. ``allow_no_expiry`` accepts a cookie without ``exp``; off by
-    default, because such a cookie never lapses.
+    default, because such a cookie never lapses. ``session_store`` (optional)
+    makes the cookie's ``sid`` authoritative: the row must exist and be live, so
+    a revoked session stops working before its ``exp``.
     """
 
     cookie_name: str = "session"
@@ -83,6 +81,9 @@ class CookieAuthenticator(Authenticator):
     refresh_after: timedelta | None = None
     user_resource: Any = None
     allow_no_expiry: bool = False
+    session_store: SessionStore | None = None
+    touch_interval: timedelta = Field(default=DEFAULT_TOUCH_INTERVAL)
+    """How stale ``last_seen_at`` may get before a request rewrites it."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
@@ -96,9 +97,9 @@ class CookieAuthenticator(Authenticator):
     async def authenticate(self, request: Request) -> AuthResult:
         """Decrypt the cookie's JWE into an :class:`AuthResult`.
 
-        Absent cookie -> *absent*; undecryptable / no ``sub`` / expired /
-        disabled principal -> *invalid*; otherwise *authenticated*, with
-        ``refresh_recommended`` when inside the early-refresh window.
+        Absent cookie -> *absent*; undecryptable / no ``sub`` / expired / dead
+        session / disabled principal -> *invalid*; otherwise *authenticated*,
+        with ``refresh_recommended`` when inside the early-refresh window.
         """
         raw = request.cookies.get(self.cookie_name)
         if not raw:
@@ -111,6 +112,8 @@ class CookieAuthenticator(Authenticator):
         principal = self._principal_from(claims)
         if principal is None:
             return AuthResult.invalid()
+        if not await self._session_is_live(claims, principal, request):
+            return AuthResult.invalid()
         if not await principal_is_active(self.user_resource, principal):
             return AuthResult.invalid()
         return AuthResult(
@@ -119,6 +122,34 @@ class CookieAuthenticator(Authenticator):
             credential_valid=True,
             refresh_recommended=self._is_stale(claims),
         )
+
+    async def _session_is_live(
+        self, claims: dict[str, Any], principal: Principal, request: Request
+    ) -> bool:
+        """Whether the cookie's ``sid`` names a live, server-side session.
+
+        Without a store the cookie is the whole credential, so this is a no-op.
+        With one, a cookie carrying **no** ``sid`` is *invalid*: nothing could
+        revoke it, and the row is the revocation source of truth.
+
+        ``last_seen_at`` is rewritten at most once per ``touch_interval``: the
+        precision of "when was this session last used" is not worth a write on
+        every request.
+        """
+        store = self.session_store
+        if store is None:
+            return True
+        sid = session_id_from_claims(claims)
+        if sid is None:
+            return False
+        ctx = request_ctx(request)
+        session = await store.get(sid, ctx=ctx)
+        if session is None or session.user_id != principal.id:
+            return False
+        now = datetime.now(UTC)
+        if now - session.last_seen_at >= self.touch_interval:
+            await store.touch(sid, now, ctx=ctx)
+        return True
 
     def _decrypt(self, raw: str) -> dict[str, Any] | None:
         try:

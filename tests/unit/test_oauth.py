@@ -77,6 +77,8 @@ from resourcey.auth.auth_principal import (
     Principal,
     PrincipalKind,
 )
+from resourcey.auth.auth_rbac import RbacBase
+from resourcey.auth.auth_session import SqlSessionStore
 from resourcey.core.manifest import Manifest
 from resourcey.encryption.encryption_config import EncryptionKeysConfig
 from resourcey.encryption.encryption_service import EncryptionService
@@ -845,6 +847,7 @@ def _flow_app(
     identity_linked: bool = True,
     idp_id_token: str | None = None,
     include_id_token: bool = True,
+    session_store: Any = None,
 ) -> tuple[FastAPI, IdpConfig]:
     config = _idp_config()
     client_inner = config_oauth_client_resource(config)
@@ -881,6 +884,7 @@ def _flow_app(
             session_cookie_secure=False, session_cookie_ttl_seconds=999999
         ),
         encryption_service=_encryption(),
+        session_store=session_store,
         http_post=fake_post,
         http_get=fake_get,
     )
@@ -932,6 +936,35 @@ async def test_callback_exchanges_mints_session_and_stores_token(
         assert token is not None
         assert token.refresh_token is not None
         assert token.refresh_token.get_secret_value() == "IDP-REFRESH"
+
+
+async def test_callback_mints_a_stored_session(rsa_key: RSAKey) -> None:
+    """With a store, the callback's cookie names a row — so the session is revocable."""
+    # A dedicated schema: the shared fixture's ``users`` table stands in for a
+    # principal store and would collide with ``RbacBase``'s.
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    async with engine.begin() as conn:
+        for base in (OAuthBase, ExternalIdentityBase, OAuthTokenBase, RbacBase):
+            await conn.run_sync(base.metadata.create_all)
+    try:
+        await _seed_identity(maker)
+        store = SqlSessionStore(session_factory=maker)
+        app, _ = _flow_app(maker, rsa_key, session_store=store)
+        transport = ASGITransport(app=app)
+        async with AsyncClient(
+            transport=transport, base_url="http://test", follow_redirects=False
+        ) as c:
+            login = await c.get("/oauth/login", params={"client": "c1"})
+            state = login.headers["location"].split("state=")[1].split("&")[0]
+            callback = await c.get("/oauth/callback", params={"code": "abc", "state": state})
+            assert callback.status_code == 200, callback.text
+
+        sessions = await store.list_for_user(USER_ID)
+        assert len(sessions) == 1
+        assert sessions[0].amr == ("oauth",)
+    finally:
+        await engine.dispose()
 
 
 async def test_callback_rejects_a_state_mismatch(
