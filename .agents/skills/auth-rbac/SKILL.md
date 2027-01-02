@@ -118,19 +118,34 @@ as does `SessionCookieMinter`:
 | what the cookie is | the whole credential | a pointer to an `auth_sessions` row |
 | revocation | rotate the encryption key | `SessionStore.revoke` / `revoke_all`, effective on the next request |
 | cookie with no `sid` | authenticates (pre-#237 cookies) | **invalid** (fail-closed: nothing could revoke it) |
-| `last_seen_at` | n/a | written at most once per `touch_interval` (default 60s) |
+| `last_seen_at` | n/a | written at most once per `touch_interval` (default 60s), best-effort |
+| `/oauth/refresh` | renews | renews only a **live** row — a revoked cookie cannot mint a new session |
 
 `SqlSessionStore` implements `SessionStore` over the framework's `AuthSession`
 row (`auth_sessions`, in `RbacBase`, FK to `users` with `ON DELETE CASCADE`).
 "Live" means not revoked, not expired, and not predating the user's
 `password_changed_at` — that last comparison is why a password change needs no
 bulk revoke. It joins by table *name*, so an app serving its own `users` table
-must carry a nullable `password_changed_at` column for the store to work.
-`session_factory` takes an `async_sessionmaker` *or* a callable
-returning one (sync or async), so a store can be built before the app lifecycle
-is entered. The store borrows a session already in the request `ctx` under the
-same `storage_key` rule the backend services use; otherwise it opens, commits,
-and closes its own.
+must carry a nullable `password_changed_at` column for the store to work. The
+store probes for the column once and degrades to "not revoked, not expired"
+(with a warning) if it is absent, so a pre-existing schema cannot 500 every
+authenticated request.
+
+The **liveness predicate lives in one place** — `live_session(store, claims,
+owner_id=..., ctx=...)` — and both callers use it: `CookieAuthenticator` (may this
+request act?) and the OAuth refresh route (may this session be renewed?). Sharing
+it is the point: refresh *mints* a session, so a refresh that skipped the store
+would resurrect a revoked cookie and rotate a dead id into a live one.
+
+`touch` is a **write on the read path**, and the authenticator treats it as
+telemetry: a failure is logged, never surfaced as a 500.
+
+`session_factory` takes an `async_sessionmaker` *or* a callable returning one
+(sync or async), so a store can be built before the app lifecycle is entered
+(`manager.get_session_maker` is the manager idiom); the resolution is shared with
+`SqlRbacStore` via `resourcey.util.session_source`. The store borrows a session
+already in the request `ctx` under the same `storage_key` rule the backend
+services use; otherwise it opens, commits, and closes its own.
 
 `register_session_routes(app, authenticator=..., session_store=...)` mounts
 `GET .../auth/sessions`, `DELETE .../auth/sessions/{id}` and

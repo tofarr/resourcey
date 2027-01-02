@@ -30,12 +30,18 @@ expired row is *invalid*, and ``last_seen_at`` is refreshed at most once per
 ``touch_interval``. With no store the cookie stays stateless — valid until
 ``exp`` — exactly as before, so the store is opt-in.
 
+That refresh is a **write on the read path** — an authenticated request may
+update ``auth_sessions`` — and it is deliberately best-effort: ``last_seen_at``
+is telemetry, so a read-only replica or one transient failure logs and
+continues rather than turning every authenticated request into a 500.
+
 This module is part of ``resourcey.auth``; it imports only lower framework layers.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import logging
+from collections.abc import Callable, MutableMapping
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
@@ -57,11 +63,14 @@ from resourcey.auth.auth_session import (
     ROLES_CLAIM,
     SUB_CLAIM,
     SessionStore,
-    session_id_from_claims,
+    StoredSession,
+    live_session,
     token_is_expired,
 )
 from resourcey.encryption.encryption_service import EncryptionService
 from resourcey.http.dependency_builder import request_ctx
+
+logger = logging.getLogger(__name__)
 
 
 class CookieAuthenticator(Authenticator):
@@ -130,26 +139,39 @@ class CookieAuthenticator(Authenticator):
 
         Without a store the cookie is the whole credential, so this is a no-op.
         With one, a cookie carrying **no** ``sid`` is *invalid*: nothing could
-        revoke it, and the row is the revocation source of truth.
-
-        ``last_seen_at`` is rewritten at most once per ``touch_interval``: the
-        precision of "when was this session last used" is not worth a write on
-        every request.
+        revoke it, and the row is the revocation source of truth. The predicate
+        itself is :func:`~resourcey.auth.auth_session.live_session`, shared with
+        the OAuth refresh route so renewal cannot resurrect a revoked session.
         """
         store = self.session_store
         if store is None:
             return True
-        sid = session_id_from_claims(claims)
-        if sid is None:
-            return False
         ctx = request_ctx(request)
-        session = await store.get(sid, ctx=ctx)
-        if session is None or session.user_id != principal.id:
+        session = await live_session(store, claims, owner_id=principal.id, ctx=ctx)
+        if session is None:
             return False
-        now = datetime.now(UTC)
-        if now - session.last_seen_at >= self.touch_interval:
-            await store.touch(sid, now, ctx=ctx)
+        await self._touch(store, session, ctx)
         return True
+
+    async def _touch(
+        self,
+        store: SessionStore,
+        session: StoredSession,
+        ctx: MutableMapping[Any, Any],
+    ) -> None:
+        """Refresh ``last_seen_at``, at most once per ``touch_interval``.
+
+        Best-effort by design: the *read* decided authentication, and a failed
+        telemetry write (a read-only replica, a transient error) must not deny a
+        request that the row already authorised.
+        """
+        now = datetime.now(UTC)
+        if now - session.last_seen_at < self.touch_interval:
+            return
+        try:
+            await store.touch(session.id, now, ctx=ctx)
+        except Exception:
+            logger.warning("Could not refresh session %s last_seen_at", session.id, exc_info=True)
 
     def _decrypt(self, raw: str) -> dict[str, Any] | None:
         try:

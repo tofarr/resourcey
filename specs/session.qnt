@@ -28,6 +28,9 @@
 //   - touchIsAtMostOncePerInterval: ``last_seen_at`` is not a per-request write.
 //   - theCookieStaysTheHardCap: a row can only shorten a session, never extend
 //     it past the cookie's ``exp``.
+//   - aRefreshCannotResurrectARevokedSession: renewal mints a new session, so it
+//     applies the same liveness rules — otherwise revocation would hold only
+//     until the next renewal, and a dead cookie would rotate into a live id.
 
 module session {
   // The authentication classification, mirroring AuthResult.
@@ -73,6 +76,15 @@ module session {
   // "Log out everywhere": every session of the principal except the actor's.
   pure def revokeAll(targets: Set[str], actingSid: str): Set[str] =
     targets.exclude(Set(actingSid))
+
+  // Renewal. ``/oauth/refresh`` mints a *new* session from the presented cookie,
+  // so it must ask the store the same question authentication asks: a revoked,
+  // expired, pre-password-change or ``sid``-less cookie renews into nothing.
+  pure def classifyRefresh(sid: str, expAt: int, hasStore: bool): Class =
+    classifyCookie(sid, expAt, hasStore)
+
+  pure def refreshable(sid: str, expAt: int): bool =
+    classifyRefresh(sid, expAt, true) == Authenticated
 
   // Should this request rewrite last_seen_at?
   pure def shouldTouch(lastSeen: int, at: int): bool =
@@ -146,6 +158,20 @@ module session {
       classifyCookie("live", now - 1, false) == Invalid,
     }
 
+  pure def aRefreshCannotResurrectARevokedSession: bool =
+    all {
+      refreshable("live", now + 600),
+      not(refreshable("revoked", now + 600)),
+      not(refreshable("expired", now + 600)),
+      not(refreshable("rotated", now + 600)),
+      not(refreshable("ghost", now + 600)),
+      not(refreshable("", now + 600)),
+      not(refreshable("live", now - 1)),
+      // A refresh is only ever as good as the cookie it renews.
+      classifyRefresh("revoked", now + 600, true) == Invalid,
+      classifyRefresh("live", now + 600, false) == Authenticated,
+    }
+
   // Tests
 
   run absentIsNotInvalidTest = {
@@ -207,6 +233,15 @@ module session {
       assert(shouldTouch(now, now + 59) == false),
       assert(shouldTouch(now, now + 60) == true),
       assert(touchIsAtMostOncePerInterval),
+      assert(aRefreshCannotResurrectARevokedSession),
+    }
+  }
+
+  run aRefreshCannotResurrectARevokedSessionTest = {
+    all {
+      assert(refreshable("live", now + 600)),
+      assert(not(refreshable("revoked", now + 600))),
+      assert(aRefreshCannotResurrectARevokedSession),
     }
   }
 
@@ -228,6 +263,7 @@ module session {
       assert(aCookieWithoutSidAuthenticatesOnlyWithoutAStore),
       assert(revokeAllKeepsTheActingSession),
       assert(touchIsAtMostOncePerInterval),
+      assert(aRefreshCannotResurrectARevokedSession),
       assert(theCookieStaysTheHardCap),
     }
   }

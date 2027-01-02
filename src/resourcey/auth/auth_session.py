@@ -22,6 +22,12 @@ inexpressible. This module supplies the three missing pieces.
     dies when its ``created_at`` predates the user's ``password_changed_at`` — one
     comparison instead of a bulk revoke, and it survives a lost write.
 
+:func:`live_session`
+    The one liveness predicate. Both paths that could act on a cookie ask it:
+    the authenticator ("may this request act?") and the OAuth refresh route ("may
+    this session be renewed?"). Sharing it is what stops a renewal from undoing a
+    revocation.
+
 :func:`register_session_routes`
     ``GET .../auth/sessions``, ``DELETE .../auth/sessions/{id}`` and
     ``POST .../auth/sessions/revoke-all``, each scoped to the **acting**
@@ -47,7 +53,7 @@ This module is part of ``resourcey.auth``; it imports only lower framework layer
 
 from __future__ import annotations
 
-import inspect
+import logging
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator, Mapping, MutableMapping, Sequence
 from contextlib import asynccontextmanager
@@ -59,6 +65,7 @@ from fastapi import APIRouter, Depends, FastAPI, Request, status
 from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import Select, or_, select, update
+from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from resourcey.auth.auth_config import SessionCookieConfig
@@ -68,6 +75,9 @@ from resourcey.core.service import ForbiddenError, NotFoundError, storage_key
 from resourcey.encryption.encryption_service import EncryptionService, get_encryption_service
 from resourcey.http.dependency_builder import request_ctx
 from resourcey.sql.sql_service import sql_storage_identity
+from resourcey.util.session_source import resolve_session_maker
+
+logger = logging.getLogger(__name__)
 
 # The session cookie's JWE claim keys. ``sid`` is additive: a cookie minted
 # before this change carries no session id and still authenticates whenever no
@@ -116,6 +126,31 @@ def session_id_from_claims(claims: Mapping[str, Any]) -> UUID | None:
         return UUID(str(raw))
     except ValueError:
         return None
+
+
+async def live_session(
+    store: SessionStore,
+    claims: Mapping[str, Any],
+    *,
+    owner_id: UUID | None = None,
+    ctx: MutableMapping[Any, Any] | None = None,
+) -> StoredSession | None:
+    """The session ``claims`` name, if ``store`` still considers it live and theirs.
+
+    The **one** liveness predicate, shared by the two paths that ask the question:
+    ``CookieAuthenticator`` (may this request act?) and the OAuth refresh route
+    (may this session be renewed?). Renewal mints a fresh session from an old
+    cookie, so it must apply the same rules — a refresh that skipped the store
+    would resurrect exactly what ``revoke`` killed, and would rotate a dead
+    session into a live one.
+    """
+    sid = session_id_from_claims(claims)
+    if sid is None:
+        return None
+    session = await store.get(sid, ctx=ctx)
+    if session is None or (owner_id is not None and session.user_id != owner_id):
+        return None
+    return session
 
 
 class StoredSession(BaseModel):
@@ -168,6 +203,11 @@ class SessionCookieMinter:
     def cookie_name(self) -> str:
         """The configured session-cookie name."""
         return self._config.session_cookie_name
+
+    @property
+    def session_store(self) -> SessionStore | None:
+        """The store this minter records sessions in (``None`` when stateless)."""
+        return self._store
 
     async def mint(
         self,
@@ -295,10 +335,13 @@ def _session_ttl(ttl: timedelta | None, default_seconds: int) -> timedelta:
 
 
 def _browser_max_age(max_age: int | None, expires_in: timedelta, default_seconds: int) -> int:
-    """The browser's ``Max-Age``: never past ``exp``, never past the configured TTL."""
-    if max_age is not None:
-        return max_age
-    return max(min(default_seconds, int(expires_in.total_seconds())), 0)
+    """The browser's ``Max-Age``: never past ``exp``, never past the configured TTL.
+
+    An explicit ``max_age`` can only shorten it: letting a caller set a browser
+    lifetime beyond ``exp`` is precisely what this function exists to prevent.
+    """
+    cap = max(min(default_seconds, int(expires_in.total_seconds())), 0)
+    return cap if max_age is None else max(min(max_age, cap), 0)
 
 
 # ---------------------------------------------------------------------------
@@ -311,8 +354,10 @@ class SessionStore(ABC):
 
     A store is asked one question per authenticated request (:meth:`get`), so its
     implementation is on the request path: keep it to a single indexed lookup.
-    What "live" means is the store's answer — not revoked, not expired, and not
-    predating the principal's ``password_changed_at``.
+    What "live" means is the store's answer — not revoked, not expired, and (when
+    the principal table carries the column) not predating its
+    ``password_changed_at``. :func:`live_session` is the one place that question
+    is asked, so authentication and renewal cannot disagree.
 
     ``ctx`` is the **request's** call-scoped mapping. A store may borrow the
     session already registered there for its own storage (one connection, one
@@ -399,6 +444,9 @@ class SqlSessionStore(SessionStore):
 
     def __init__(self, session_factory: async_sessionmaker[AsyncSession] | Any) -> None:
         self._session_factory = session_factory
+        # Probed on first query and cached: construction cannot check a schema
+        # that may not be connected yet.
+        self._password_cutoff: bool | None = None
 
     async def create(
         self,
@@ -431,7 +479,10 @@ class SqlSessionStore(SessionStore):
     ) -> StoredSession | None:
         """The live session, in one lookup: not revoked, not expired, not pre-password-change."""
         async with self._session(ctx) as session:
-            row = (await session.scalars(_live().where(AuthSession.id == sid))).first()
+            stmt = (await self._live(session)).where(AuthSession.id == sid)
+            row = (await session.scalars(stmt)).first()
+            # Recorded inside the scope: a committed-and-closed row is detached,
+            # and ``expire_on_commit=True`` (the default) would raise on read.
             return None if row is None else _record(row)
 
     async def touch(
@@ -450,10 +501,60 @@ class SqlSessionStore(SessionStore):
         Dead rows are omitted: the point of the screen is "what can act right
         now", and a revoked row is not a session any more.
         """
-        stmt = _live().where(AuthSession.user_id == user_id).order_by(AuthSession.created_at.desc())
         async with self._session(ctx) as session:
-            rows = (await session.scalars(stmt)).all()
-        return [_record(row) for row in rows]
+            stmt = (await self._live(session)).where(AuthSession.user_id == user_id)
+            rows = (await session.scalars(stmt.order_by(AuthSession.created_at.desc()))).all()
+            # Inside the scope: ``_record`` touches every column, which a detached
+            # row refuses once the session is closed.
+            return [_record(row) for row in rows]
+
+    async def _live(self, session: AsyncSession) -> Select[tuple[AuthSession]]:
+        """The predicate a **usable** session satisfies.
+
+        Not revoked, not expired, and — when the principal table carries the
+        column — not minted before the user's last password change. The password
+        comparison is an outer join, so a session whose user row has gone (a
+        deleted account) is still evaluated on its own columns; the missing row is
+        ``principal_is_active``'s problem, not this one's.
+        """
+        now = utc_now()
+        if not await self._has_password_cutoff(session):
+            return select(AuthSession).where(
+                AuthSession.revoked_at.is_(None), AuthSession.expires_at > now
+            )
+        return (
+            select(AuthSession)
+            .outerjoin(User, User.id == AuthSession.user_id)
+            .where(
+                AuthSession.revoked_at.is_(None),
+                AuthSession.expires_at > now,
+                or_(
+                    User.password_changed_at.is_(None),
+                    AuthSession.created_at >= User.password_changed_at,
+                ),
+            )
+        )
+
+    async def _has_password_cutoff(self, session: AsyncSession) -> bool:
+        """Whether the principal table carries ``password_changed_at``, probed once.
+
+        An app whose principal table predates the column (or is not named
+        ``users``) must still authenticate: the store degrades to the two
+        conditions it can evaluate instead of raising on every request. The
+        password-change rule then simply does not apply — say so at startup, so it
+        is a known gap rather than a silent one.
+        """
+        if self._password_cutoff is None:
+            self._password_cutoff = await _column_exists(
+                session, User.__tablename__, "password_changed_at"
+            )
+            if not self._password_cutoff:
+                logger.warning(
+                    "The %s table has no password_changed_at column: sessions minted "
+                    "before a password change will not be rejected",
+                    User.__tablename__,
+                )
+        return self._password_cutoff
 
     async def revoke(
         self,
@@ -462,7 +563,14 @@ class SqlSessionStore(SessionStore):
         user_id: UUID | None = None,
         ctx: MutableMapping[Any, Any] | None = None,
     ) -> bool:
-        """Revoke one live row, optionally only if ``user_id`` owns it."""
+        """Revoke one live row, optionally only if ``user_id`` owns it.
+
+        Filters on ``revoked_at`` alone, deliberately: revoking a row that has
+        already expired still reports ``True`` (the intent — "stop this session" —
+        is satisfied), even though :meth:`list_for_user` no longer shows it. The
+        alternative, a ``404`` for an expired session, would be a stranger answer
+        to the same request.
+        """
         stmt = update(AuthSession).where(AuthSession.id == sid, AuthSession.revoked_at.is_(None))
         if user_id is not None:
             stmt = stmt.where(AuthSession.user_id == user_id)
@@ -493,11 +601,7 @@ class SqlSessionStore(SessionStore):
 
     async def _maker(self) -> async_sessionmaker[AsyncSession]:
         """Resolve the session source, which may only be callable after startup."""
-        source = self._session_factory
-        maker = source if isinstance(source, async_sessionmaker) else source()
-        if inspect.isawaitable(maker):
-            maker = await maker
-        return cast(async_sessionmaker[AsyncSession], maker)
+        return await resolve_session_maker(self._session_factory)
 
     @asynccontextmanager
     async def _session(self, ctx: MutableMapping[Any, Any] | None) -> AsyncIterator[AsyncSession]:
@@ -529,26 +633,21 @@ class SqlSessionStore(SessionStore):
                 ctx.pop(key, None)
 
 
-def _live() -> Select[tuple[AuthSession]]:
-    """The predicate a **usable** session satisfies.
+async def _column_exists(session: AsyncSession, table: str, column: str) -> bool:
+    """Whether ``table.column`` exists in the connected database (``False`` on doubt)."""
 
-    Not revoked, not expired, and not older than the principal's last password
-    change. The password comparison is an outer join, so a session whose user row
-    has gone (a deleted account) is still evaluated on its own columns — the
-    missing row is ``principal_is_active``'s problem, not this one's.
-    """
-    return (
-        select(AuthSession)
-        .outerjoin(User, User.id == AuthSession.user_id)
-        .where(
-            AuthSession.revoked_at.is_(None),
-            AuthSession.expires_at > utc_now(),
-            or_(
-                User.password_changed_at.is_(None),
-                AuthSession.created_at >= User.password_changed_at,
-            ),
-        )
-    )
+    def _probe(connection: Any) -> bool:
+        inspector = sa_inspect(connection)
+        if not inspector.has_table(table):
+            return False
+        return any(col["name"] == column for col in inspector.get_columns(table))
+
+    try:
+        return await (await session.connection()).run_sync(_probe)
+    except Exception:
+        # A catalog that cannot answer (an exotic dialect, a permission gap) must
+        # not deny every request: degrade to the conditions we know.
+        return False
 
 
 def _record(row: AuthSession) -> StoredSession:

@@ -29,7 +29,6 @@ This module is part of ``resourcey.auth``; it imports only lower framework layer
 
 from __future__ import annotations
 
-import inspect
 import logging
 import threading
 from abc import ABC, abstractmethod
@@ -53,6 +52,7 @@ from resourcey.auth.auth_rbac import (
 )
 from resourcey.core.errors import ResourceyConfigError
 from resourcey.util.models import get_known_concrete_subclasses
+from resourcey.util.session_source import resolve_session_maker
 
 logger = logging.getLogger(__name__)
 
@@ -147,10 +147,7 @@ class SqlRbacStore(RbacStore):
         returning one (sync or async), so a store can be built before the app
         lifecycle is entered.
         """
-        source = self._session_factory
-        maker = source if isinstance(source, async_sessionmaker) else source()
-        if inspect.isawaitable(maker):
-            maker = await maker
+        maker = await resolve_session_maker(self._session_factory)
         async with maker() as session:
             yield session
 

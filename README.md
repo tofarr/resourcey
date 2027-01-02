@@ -493,7 +493,8 @@ from resourcey.auth.auth_session import (
     register_session_routes,
 )
 
-store = SqlSessionStore(session_factory=manager.sessionmaker)  # or a callable returning one
+# A maker, or a zero-arg callable returning one (sync or async).
+store = SqlSessionStore(session_factory=manager.get_session_maker)
 minter = SessionCookieMinter(session_store=store)
 
 # Any first-party login: the same claims the OAuth callback produces.
@@ -527,6 +528,12 @@ mounted after `create_app` like `me`. A session is deliberately **not** one of
 the eight `Action` members: "revoke this row" is a capability of a session, not
 a resource permission.
 
+**Renewal asks the same question.** `/oauth/refresh` mints a new session, so it
+applies the same liveness predicate (`live_session`) the authenticator does: a
+revoked, expired, pre-password-change, or `sid`-less cookie renews into nothing
+(`400`) instead of rotating a dead id into a live one. Otherwise "log out
+everywhere" would hold only until the next renewal.
+
 Two behaviours worth knowing:
 
 * A session also dies when its `created_at` predates the user's
@@ -541,10 +548,16 @@ Two behaviours worth knowing:
   Without a store the cookie stays stateless — valid until `exp` — exactly as
   before, so the store is a rung you climb, not a migration you are forced into.
 
-`last_seen_at` is refreshed at most once per `touch_interval` (default 60s);
+`last_seen_at` is refreshed at most once per `touch_interval` (default 60s).
+That refresh is a **write on the read path** — an authenticated read may update
+`auth_sessions` — and it is best-effort: a failed telemetry write logs and
+continues, so a read-only replica cannot lock every caller out.
+
 `auth_sessions` ships in the framework's `RbacBase`, so one Alembic diff covers
-it alongside `users`. Semantics are pinned by `specs/session.qnt` and
-`tests/unit/test_session.py`.
+it alongside `users`. The store probes the principal table once for
+`password_changed_at` and degrades to the two conditions it can evaluate (with a
+warning) if the column is absent, rather than failing every request. Semantics
+are pinned by `specs/session.qnt` and `tests/unit/test_session.py`.
 
 ### Cross-origin write protection
 

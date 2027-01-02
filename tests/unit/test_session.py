@@ -28,7 +28,8 @@ import pytest_asyncio
 from fastapi.responses import JSONResponse
 from httpx import ASGITransport, AsyncClient
 from pydantic import BaseModel, SecretStr
-from sqlalchemy import select, update
+from sqlalchemy import select, text, update
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from resourcey.auth.auth_api_key import API_KEY_HEADER_NAME, ApiKeyAuthenticator
@@ -589,3 +590,145 @@ async def test_a_foreign_session_is_not_revocable_by_id(
     theirs = await store.create(OTHER_ID, expires_at=datetime.now(UTC) + timedelta(hours=1))
     assert await store.revoke(theirs.id, user_id=USER_ID) is False
     assert await store.get(theirs.id) is not None
+
+
+# ---------------------------------------------------------------------------
+# The store over a hand-rolled session source
+# ---------------------------------------------------------------------------
+
+
+async def test_list_for_user_reads_rows_on_a_default_sessionmaker() -> None:
+    """A store over a plain ``async_sessionmaker`` must not read detached rows.
+
+    ``expire_on_commit`` defaults to ``True``, so a record built after the
+    store's session closes would raise on its first attribute access — the shape
+    an app following the README's hand-rolled maker gets.
+    """
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    maker = async_sessionmaker(engine)  # expire_on_commit=True, the default
+    async with engine.begin() as conn:
+        await conn.run_sync(RbacBase.metadata.create_all)
+    try:
+        await _seed_user(maker, USER_ID)
+        store = SqlSessionStore(session_factory=maker)
+        created = await store.create(USER_ID, expires_at=datetime.now(UTC) + timedelta(hours=1))
+
+        assert (await store.get(created.id)) is not None
+        listed = await store.list_for_user(USER_ID)
+        assert [row.id for row in listed] == [created.id]
+        assert listed[0].amr == ()
+        assert await store.revoke(created.id) is True
+        assert await store.list_for_user(USER_ID) == []
+    finally:
+        await engine.dispose()
+
+
+async def test_the_store_degrades_when_the_principal_table_has_no_password_column() -> None:
+    """A principal table that cannot answer the cutoff must not 500 every request.
+
+    A database created before ``password_changed_at`` (or an app's own ``users``
+    table) has no such column. The store probes once, then evaluates the two
+    conditions it can — so a session still authenticates, minus that one rule.
+    """
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    async with engine.begin() as conn:
+        await conn.run_sync(RbacBase.metadata.create_all)
+        await conn.execute(text("ALTER TABLE users DROP COLUMN password_changed_at"))
+    try:
+        # Raw SQL: the ORM model still names the column this schema has lost.
+        async with maker() as session:
+            await session.execute(
+                text(
+                    "INSERT INTO users (id, email, username, enabled, created_at, updated_at) "
+                    "VALUES (:id, :email, :username, 1, :now, :now)"
+                ),
+                {
+                    "id": USER_ID.hex,
+                    "email": "user@example.com",
+                    "username": "user",
+                    "now": "2027-01-01 00:00:00.000000",
+                },
+            )
+            await session.commit()
+        store = SqlSessionStore(session_factory=maker)
+        created = await store.create(USER_ID, expires_at=datetime.now(UTC) + timedelta(hours=1))
+
+        assert (await store.get(created.id)) is not None
+        assert [row.id for row in await store.list_for_user(USER_ID)] == [created.id]
+        # The probe is cached: a second query does not ask the catalog again.
+        assert store._password_cutoff is False
+        assert (await store.get(created.id)) is not None
+    finally:
+        await engine.dispose()
+
+
+async def test_a_failed_touch_does_not_deny_an_otherwise_valid_session(
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    """``last_seen_at`` is telemetry: a read-only replica cannot lock the app out.
+
+    Authentication is decided by the *read*; a failed telemetry write logs and
+    continues instead of surfacing as a 500.
+    """
+
+    class _ReadOnlyTouch(SqlSessionStore):
+        async def touch(
+            self, sid: UUID, seen_at: datetime, *, ctx: MutableMapping[Any, Any] | None = None
+        ) -> None:
+            raise OperationalError("touch", {}, Exception("attempt to write a readonly database"))
+
+    store = _ReadOnlyTouch(maker)
+    widgets = ListResource([Widget(id=1, label="a")], path="widgets")
+    authenticator = CookieAuthenticator(
+        cookie_name="sid", encryption_service=_encryption(), session_store=store
+    )
+    minter = SessionCookieMinter(_config(), encryption_service=_encryption(), session_store=store)
+    manifest = Manifest(resources=[widgets])
+    app = create_app(
+        manifest,
+        dependency_builder=AuthorizedDependencyBuilder(
+            authenticator=authenticator, policy_resolver=AllowAllResolver()
+        ),
+    )
+    response = JSONResponse({})
+    sid = await minter.mint(response, Principal.user(USER_ID))
+    assert sid is not None
+    await _set_session(maker, sid, last_seen_at=datetime.now(UTC) - timedelta(hours=1))
+
+    async with manifest:
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            headers = {"cookie": f"sid={_cookie_from(response)}"}
+            assert (await client.get("/widgets", headers=headers)).status_code == 200
+
+
+async def test_an_explicit_max_age_can_only_shorten_the_cookie(
+    minter: SessionCookieMinter,
+) -> None:
+    """``Max-Age`` never outlives ``exp``, whichever way it is supplied."""
+    response = JSONResponse({})
+    await minter.mint(
+        response, Principal.user(USER_ID), ttl=timedelta(seconds=120), max_age=999_999
+    )
+    set_cookie = next(v for k, v in response.headers.items() if k.lower() == "set-cookie")
+    assert "Max-Age=120" in set_cookie
+
+    shorter = JSONResponse({})
+    await minter.mint(shorter, Principal.user(USER_ID), ttl=timedelta(seconds=120), max_age=30)
+    header = next(v for k, v in shorter.headers.items() if k.lower() == "set-cookie")
+    assert "Max-Age=30" in header
+
+
+async def test_the_store_accepts_an_async_session_source(
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    """A manager hands out makers only once entered, so its idiom is an async callable."""
+
+    async def source() -> async_sessionmaker[AsyncSession]:
+        return maker
+
+    store = SqlSessionStore(session_factory=source)
+    created = await store.create(USER_ID, expires_at=datetime.now(UTC) + timedelta(hours=1))
+    assert (await store.get(created.id)) is not None
+    assert [row.id for row in await store.list_for_user(USER_ID)] == [created.id]

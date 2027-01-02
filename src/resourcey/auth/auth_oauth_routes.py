@@ -51,10 +51,12 @@ from resourcey.auth.auth_session import (
     SUB_CLAIM,
     SessionCookieMinter,
     SessionStore,
+    live_session,
 )
 from resourcey.core.errors import InvalidInputError
 from resourcey.core.resource import Resource
 from resourcey.encryption.encryption_service import EncryptionService, get_encryption_service
+from resourcey.http.dependency_builder import request_ctx
 
 # The OIDC scope that makes a provider include an ID token in the token
 # response. Requested in addition to the client's configured scopes on the
@@ -99,8 +101,9 @@ def register_oauth_routes(
 
     ``session_store`` opts into server-side sessions: the callback then creates a
     row through :class:`~resourcey.auth.auth_session.SessionCookieMinter`, so the
-    session it mints is listable and revocable like any other. Without it the
-    cookie is stateless, as before.
+    session it mints is listable and revocable like any other, and the refresh
+    route refuses a cookie whose row is gone. Without it the cookie is stateless,
+    as before.
     """
     resolved = config if config is not None else IdpConfig.get_instance()
     session = session_config if session_config is not None else SessionCookieConfig.get_instance()
@@ -275,7 +278,16 @@ def _add_refresh_route(
     async def refresh(request: Request, client: str) -> Any:
         claims = minter.claims(request)
         principal = _principal_from_claims(claims)
-        if principal is None or principal.id is None:
+        if claims is None or principal is None or principal.id is None:
+            raise InvalidInputError("No active session to refresh")
+        # Refresh mints a *new* session, so it asks the store the same question the
+        # authenticator asks: a revoked (or pre-password-change, or ``sid``-less)
+        # cookie must not renew into a live session, which would undo revocation.
+        store = minter.session_store
+        if store is not None and (
+            await live_session(store, claims, owner_id=principal.id, ctx=request_ctx(request))
+            is None
+        ):
             raise InvalidInputError("No active session to refresh")
         record = await _read_client(client_resource, client)
         token_service = await _token_service(token_resource)

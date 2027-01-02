@@ -228,6 +228,7 @@ def test_the_util_files_exist_without_an_init():
         "naming.py",
         "search_filter.py",
         "secret_serialization.py",
+        "session_source.py",
         "singleton.py",
         "sort_order.py",
     }
