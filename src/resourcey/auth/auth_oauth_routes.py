@@ -35,7 +35,6 @@ from fastapi import APIRouter, FastAPI, Request, status
 from fastapi.responses import JSONResponse, RedirectResponse
 
 from resourcey.auth.auth_config import SessionCookieConfig
-from resourcey.auth.auth_cookie import token_is_expired
 from resourcey.auth.auth_oauth import OAuthAuthenticator
 from resourcey.auth.auth_oauth_config import IdpConfig
 from resourcey.auth.auth_oauth_provider import (
@@ -46,9 +45,18 @@ from resourcey.auth.auth_oauth_provider import (
 from resourcey.auth.auth_oauth_token import OAuthTokenService, StoredToken
 from resourcey.auth.auth_principal import Principal, PrincipalKind
 from resourcey.auth.auth_role import roles_from_credential
+from resourcey.auth.auth_session import (
+    EXTERNAL_CLAIM,
+    ROLES_CLAIM,
+    SUB_CLAIM,
+    SessionCookieMinter,
+    SessionStore,
+    live_session,
+)
 from resourcey.core.errors import InvalidInputError
 from resourcey.core.resource import Resource
 from resourcey.encryption.encryption_service import EncryptionService, get_encryption_service
+from resourcey.http.dependency_builder import request_ctx
 
 # The OIDC scope that makes a provider include an ID token in the token
 # response. Requested in addition to the client's configured scopes on the
@@ -61,13 +69,12 @@ _VERIFIER_CLAIM = "verifier"
 _CLIENT_CLAIM = "client"
 _REDIRECT_CLAIM = "redirect"
 
-# The session cookie's JWE claim keys (``sub`` mirrors CookieAuthenticator).
-_SUB_CLAIM = "sub"
-_ROLES_CLAIM = "roles"
-_EXTERNAL_CLAIM = "ext"
-
 # The callback route's ``name`` (so ``request.url_for`` can build its URL).
 _CALLBACK_NAME = "oauth_callback"
+
+# The ``amr`` value a session minted by this flow records: the account-security
+# screen can then tell an IdP login from a password one (#237).
+_OAUTH_AMR = "oauth"
 
 
 def register_oauth_routes(
@@ -80,6 +87,7 @@ def register_oauth_routes(
     config: IdpConfig | None = None,
     session_config: SessionCookieConfig | None = None,
     encryption_service: EncryptionService | None = None,
+    session_store: SessionStore | None = None,
     http_post: Callable[..., Any] | None = None,
     http_get: Callable[..., Any] | None = None,
     prefix: str = "",
@@ -90,10 +98,19 @@ def register_oauth_routes(
     refresh. ``authenticator`` supplies the JWKS verification the callback reuses
     to verify the provider's ID token. ``http_post`` / ``http_get`` are
     injectable so tests touch no network.
+
+    ``session_store`` opts into server-side sessions: the callback then creates a
+    row through :class:`~resourcey.auth.auth_session.SessionCookieMinter`, so the
+    session it mints is listable and revocable like any other, and the refresh
+    route refuses a cookie whose row is gone. Without it the cookie is stateless,
+    as before.
     """
     resolved = config if config is not None else IdpConfig.get_instance()
     session = session_config if session_config is not None else SessionCookieConfig.get_instance()
     encryption = encryption_service or get_encryption_service()
+    minter = SessionCookieMinter(
+        session, encryption_service=encryption, session_store=session_store
+    )
     token_verifier = authenticator or OAuthAuthenticator(
         client_resource=client_resource,
         http_get=http_get,
@@ -111,7 +128,7 @@ def register_oauth_routes(
             identity_resource,
             token_verifier,
             resolved,
-            session,
+            minter,
             encryption,
             http_post,
         )
@@ -120,8 +137,7 @@ def register_oauth_routes(
             client_resource,
             token_resource,
             resolved,
-            session,
-            encryption,
+            minter,
             http_post,
         )
 
@@ -189,7 +205,7 @@ def _add_callback_route(
     identity_resource: Resource[Any, Any],
     authenticator: OAuthAuthenticator,
     config: IdpConfig,
-    session: SessionCookieConfig,
+    minter: SessionCookieMinter,
     encryption: EncryptionService,
     http_post: Callable[..., Any] | None,
 ) -> None:
@@ -225,13 +241,13 @@ def _add_callback_route(
                 refresh_expires_at=exchanged.refresh_expires_at,
                 scope=exchanged.scope,
             )
-        response = _session_response(principal, record, stored, session, encryption)
+        response = await _session_response(minter, principal, stored)
         # The flow state is single-use: clear the state cookie on consumption so
         # a replay within its TTL cannot re-exchange the same code.
         response.delete_cookie(
             config.oauth_state_cookie_name,
             path="/",
-            secure=session.session_cookie_secure,
+            secure=minter.config.session_cookie_secure,
         )
         return response
 
@@ -256,13 +272,22 @@ def _add_refresh_route(
     client_resource: Resource[Any, Any],
     token_resource: Resource[Any, Any],
     config: IdpConfig,
-    session: SessionCookieConfig,
-    encryption: EncryptionService,
+    minter: SessionCookieMinter,
     http_post: Callable[..., Any] | None,
 ) -> None:
     async def refresh(request: Request, client: str) -> Any:
-        principal = _principal_from_session(request, session, encryption)
-        if principal is None or principal.id is None:
+        claims = minter.claims(request)
+        principal = _principal_from_claims(claims)
+        if claims is None or principal is None or principal.id is None:
+            raise InvalidInputError("No active session to refresh")
+        # Refresh mints a *new* session, so it asks the store the same question the
+        # authenticator asks: a revoked (or pre-password-change, or ``sid``-less)
+        # cookie must not renew into a live session, which would undo revocation.
+        store = minter.session_store
+        if store is not None and (
+            await live_session(store, claims, owner_id=principal.id, ctx=request_ctx(request))
+            is None
+        ):
             raise InvalidInputError("No active session to refresh")
         record = await _read_client(client_resource, client)
         token_service = await _token_service(token_resource)
@@ -271,7 +296,9 @@ def _add_refresh_route(
             token = await token_service.refresh(
                 principal_id=principal.id, client=record, provider=provider
             )
-        return _session_response(principal, record, token, session, encryption)
+        # The refreshed session replaces the one the request carried, and that
+        # one is revoked: a renewal must not leave the old id live.
+        return await _session_response(minter, principal, token, rotate_from=claims)
 
     refresh.__name__ = "oauth_refresh"
     _route(
@@ -345,37 +372,28 @@ async def _resolve_principal(
     )
 
 
-def _session_response(
+async def _session_response(
+    minter: SessionCookieMinter,
     principal: Principal,
-    record: Any,
     token: StoredToken,
-    session: SessionCookieConfig,
-    encryption: EncryptionService,
+    *,
+    rotate_from: dict[str, Any] | None = None,
 ) -> Any:
     """Mint our session cookie, its ``exp`` matching the IdP token's expiry.
 
-    The browser cookie's ``Max-Age`` is clamped down to the IdP expiry, so our
-    session never outlives the provider's.
+    The claim set and the browser flags come from
+    :class:`~resourcey.auth.auth_session.SessionCookieMinter`, so this path cannot
+    drift from any other first-party login. The remaining IdP lifetime is the
+    session's hard end, so our session never outlives the provider's.
     """
     remaining = max(int((token.expires_at - datetime.now(UTC)).total_seconds()), 0)
-    max_age = min(session.session_cookie_ttl_seconds, remaining)
-    claims: dict[str, Any] = {
-        _SUB_CLAIM: str(principal.id),
-        _ROLES_CLAIM: sorted(principal.roles),
-    }
-    if principal.external_id is not None:
-        claims[_EXTERNAL_CLAIM] = principal.external_id
-    jwe = encryption.create_jwe_token(claims, expires_in=timedelta(seconds=remaining))
     response = JSONResponse(content={"status": "ok"})
-    response.set_cookie(
-        session.session_cookie_name,
-        jwe,
-        max_age=max_age,
-        httponly=True,
-        secure=session.session_cookie_secure,
-        samesite=session.session_cookie_samesite,
-        domain=session.session_cookie_domain,
-        path=session.session_cookie_path,
+    await minter.mint(
+        response,
+        principal,
+        ttl=timedelta(seconds=remaining),
+        amr=(_OAUTH_AMR,),
+        rotate_from=rotate_from,
     )
     return response
 
@@ -406,9 +424,7 @@ def _read_flow_state(
     return claims if isinstance(claims, dict) else None
 
 
-def _principal_from_session(
-    request: Request, session: SessionCookieConfig, encryption: EncryptionService
-) -> Principal | None:
+def _principal_from_claims(claims: dict[str, Any] | None) -> Principal | None:
     """The principal a session cookie names, if the session is still valid.
 
     An expired session is refused: renewal must not extend a session past the
@@ -417,24 +433,17 @@ def _principal_from_session(
     a cookie *authenticate*, but renewal has no bound to extend, so
     ``/oauth/refresh`` is deliberately stricter than the authenticator.
     """
-    raw = request.cookies.get(session.session_cookie_name)
-    if not raw:
+    if claims is None:
         return None
     try:
-        claims = encryption.decrypt_jwe_token(raw)
-    except (ValueError, KeyError, TypeError):
-        return None
-    if not isinstance(claims, dict) or token_is_expired(claims):
-        return None
-    try:
-        user_id = _as_uuid(claims.get(_SUB_CLAIM))
+        user_id = _as_uuid(claims.get(SUB_CLAIM))
     except (ValueError, TypeError):
         return None
     return Principal(
         id=user_id,
         kind=PrincipalKind.USER,
-        external_id=claims.get(_EXTERNAL_CLAIM),
-        roles=roles_from_credential(claims.get(_ROLES_CLAIM)),
+        external_id=claims.get(EXTERNAL_CLAIM),
+        roles=roles_from_credential(claims.get(ROLES_CLAIM)),
     )
 
 

@@ -107,6 +107,12 @@ class User(RbacBase):
     # Read by ``principal_is_active`` when a service is built with
     # ``user_resource=``, so a disabled account is rejected.
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    # Set by the app when the credential changes. A server-side session created
+    # before it is dead (``SqlSessionStore``), so one comparison beats a bulk
+    # revoke and survives a write that was lost (issue #237).
+    password_changed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utc_now, onupdate=utc_now
@@ -246,6 +252,44 @@ class ResourceAcl(RbacBase):
     resource_name: Mapped[str] = mapped_column(String(128), index=True)
     resource_id: Mapped[str] = mapped_column(String(128))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
+class AuthSession(RbacBase):
+    """A server-side session: the revocation source of truth (issue #237).
+
+    ``CookieAuthenticator`` used to trust its JWE until ``exp``, so "log out
+    everywhere", "revoke this device" and "invalidate sessions on password
+    change" were inexpressible. Each minted session now has a row here, keyed by
+    the ``sid`` claim in the cookie; :class:`~resourcey.auth.auth_session.SqlSessionStore`
+    is the only place that reads or writes it. The cookie's ``exp`` stays the
+    hard cap — this row can only end a session earlier.
+
+    It lives on :class:`RbacBase` so an app's single Alembic history (and
+    ``RbacBase.metadata``) picks it up; it is **not** in :data:`RBAC_MODELS`,
+    because a session is served by ``register_session_routes`` scoped to the
+    acting principal, never as a general REST collection.
+
+    ``password_changed_at`` on :class:`User` is the one-comparison alternative to
+    a bulk revoke: a session whose ``created_at`` predates it is dead without
+    anything having to be written here.
+    """
+
+    __tablename__ = "auth_sessions"
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    amr: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    """The authentication methods that produced this session (``pwd``, ``oauth`` …).
+
+    Reported on the account-security screen; never a decision input.
+    """
+    user_agent: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    ip: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    """Written at most once per interval, not on every request (see ``touch``)."""
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 # Public aliases so a caller imports the model by its resource name.

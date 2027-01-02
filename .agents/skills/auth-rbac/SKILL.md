@@ -93,14 +93,68 @@ Two key resources, one declaration of storage truth:
 The DB-backed key surface is a **privilege-assignment surface** (a writable
 `roles` field grants access), so restrict it to administrators.
 
-### `CookieAuthenticator`
+### `CookieAuthenticator` and sessions
 
-Mints / validates a JWE session cookie whose `sub` is the principal id and whose
+Validates a JWE session cookie whose `sub` is the principal id and whose
 `roles` claim carries the simple-roles vocabulary. The cookie's `exp` is the
 **internal validation threshold** (when to re-check the principal), distinct
 from the browser cookie's `Max-Age`; `refresh_after` is an optional margin
 before it. `SessionCookieConfig` holds the env-driven settings
 (`APP_SESSION_COOKIE_*`).
+
+**Minting is not this class's job.** `SessionCookieMinter`
+(`auth_session.py`, issue #237) is the one place a session cookie is built —
+claims (`sub` / `roles` / `exp`, plus `sid` and `ext`), browser flags, the
+clamped `Max-Age`, and `rotate_from` (revoke the session a re-mint replaces).
+The OAuth callback calls it, and so must any new first-party login (a password
+login, a magic link, "sign in as"); hand-building the JWE re-creates the drift
+this replaced.
+
+**`session_store` is the opt-in second rung.** `CookieAuthenticator` takes one,
+as does `SessionCookieMinter`:
+
+| | no store (default) | store configured |
+|---|---|---|
+| what the cookie is | the whole credential | a pointer to an `auth_sessions` row |
+| revocation | rotate the encryption key | `SessionStore.revoke` / `revoke_all`, effective on the next request |
+| cookie with no `sid` | authenticates (pre-#237 cookies) | **invalid** (fail-closed: nothing could revoke it) |
+| `last_seen_at` | n/a | written at most once per `touch_interval` (default 60s), best-effort |
+| `/oauth/refresh` | renews | renews only a **live** row — a revoked cookie cannot mint a new session |
+
+`SqlSessionStore` implements `SessionStore` over the framework's `AuthSession`
+row (`auth_sessions`, in `RbacBase`, FK to `users` with `ON DELETE CASCADE`).
+"Live" means not revoked, not expired, and not predating the user's
+`password_changed_at` — that last comparison is why a password change needs no
+bulk revoke. It joins by table *name*, so an app serving its own `users` table
+must carry a nullable `password_changed_at` column for the store to work. The
+store probes for the column once and degrades to "not revoked, not expired"
+(with a warning) if it is absent, so a pre-existing schema cannot 500 every
+authenticated request.
+
+The **liveness predicate lives in one place** — `live_session(store, claims,
+owner_id=..., ctx=...)` — and both callers use it: `CookieAuthenticator` (may this
+request act?) and the OAuth refresh route (may this session be renewed?). Sharing
+it is the point: refresh *mints* a session, so a refresh that skipped the store
+would resurrect a revoked cookie and rotate a dead id into a live one.
+
+`touch` is a **write on the read path**, and the authenticator treats it as
+telemetry: a failure is logged, never surfaced as a 500.
+
+`session_factory` takes an `async_sessionmaker` *or* a callable returning one
+(sync or async), so a store can be built before the app lifecycle is entered
+(`manager.get_session_maker` is the manager idiom); the resolution is shared with
+`SqlRbacStore` via `resourcey.util.session_source`. The store borrows a session
+already in the request `ctx` under the same `storage_key` rule the backend
+services use; otherwise it opens, commits, and closes its own.
+
+`register_session_routes(app, authenticator=..., session_store=...)` mounts
+`GET .../auth/sessions`, `DELETE .../auth/sessions/{id}` and
+`POST .../auth/sessions/revoke-all`, each scoped to the **acting** principal
+from the credential (never a client-named user id) and refusing a principal with
+no id with a `403`. A session is not an `Action` member — "revoke this row" is a
+capability of a session, not a resource permission — so these are hand-written
+routes mounted after `create_app`, like `me`. Pinned by `specs/session.qnt` and
+`tests/unit/test_session.py`.
 
 ### Ambient cookies and the cross-origin write guard
 
@@ -175,8 +229,10 @@ config/DB client resources, `ExternalIdentity`, `oauth_client_view` hiding
 `(principal, client)`, never `SELECT … FOR UPDATE`), `auth_oauth_provider.py`
 (the outbound `CredentialProvider`), `auth_oauth_routes.py` (login / callback /
 refresh, BFF posture, state + PKCE in a short-TTL JWE cookie, session `exp`
-clamped to the IdP token's), and `auth_oauth_setup.py` (`configure_oauth(...)`,
-which builds the whole set in one call).
+clamped to the IdP token's by `SessionCookieMinter.mint(ttl=...)`), and
+`auth_oauth_setup.py` (`configure_oauth(...)`, which builds the whole set in one
+call and takes an optional `session_store=`, so the callback's cookie names a
+revocable row).
 
 The cookie's flags are validated where they are declared: `SameSite=None`
 without `Secure` and a `__Host-` / `__Secure-` name that breaks its prefix
@@ -188,7 +244,8 @@ cookie silently (a login loop with no error).
 *before* `exp`). `exp` itself is enforced by `CookieAuthenticator`, and
 `/oauth/refresh` refuses an expired session (and one without `exp`, even when
 `CookieAuthenticator.allow_no_expiry` accepts it), so renewal cannot outlive a
-bound.
+bound. A refresh **rotates**: it re-mints from the old cookie's claims and
+revokes the session it replaces, so a renewal never leaves the old id live.
 
 See `specs/oauth.qnt`.
 

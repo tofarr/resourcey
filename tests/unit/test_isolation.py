@@ -228,6 +228,7 @@ def test_the_util_files_exist_without_an_init():
         "naming.py",
         "search_filter.py",
         "secret_serialization.py",
+        "session_source.py",
         "singleton.py",
         "sort_order.py",
     }
@@ -388,6 +389,7 @@ def test_the_auth_files_exist_without_an_init():
         "auth_rbac_resolver.py",
         "auth_rbac_store.py",
         "auth_role.py",
+        "auth_session.py",
     }
     assert not (auth / "__init__.py").exists()
 

@@ -64,6 +64,8 @@ specs:
 	quint test specs/storage_sharing.qnt --main=storage_sharing --match "^(sameStorageSharesOneStorage|differentStoragesAreIsolated|crossBackendIsIsolated|entryOrderDoesNotChangeTheResult|ownerReleasesAndAdopterDoesNot|singleKeyIsolationFails|invariantsHold)$$"
 	quint typecheck specs/realtime.qnt
 	quint test specs/realtime.qnt --main=realtime --match "^(subscribableGateTest|handshakeAuthenticatedAlwaysGrantsTest|handshakeInvalidAlwaysRejectedTest|handshakeAbsentGatedByPostureTest|createdUpdatedMatchBothFiltersTest|crossResourceNeverDeliversTest|subFilterNeverWidensBeyondPolicyTest|deleteFailsClosedWhenScopedTest|noMatchDeliversNothingTest|unscopedAlwaysDeliversTest|invariantsHold)$$"
+	quint typecheck specs/session.qnt
+	quint test specs/session.qnt --main=session --match "^(absentIsNotInvalidTest|aValidSessionAuthenticatesTest|aStoreMakesRevocationImmediateTest|aDeadRowIsInvalidTest|aPasswordChangeInvalidatesEarlierSessionsTest|aCookieWithoutSidAuthenticatesOnlyWithoutAStoreTest|revokeAllKeepsTheActingSessionTest|touchIsAtMostOncePerIntervalTest|theCookieStaysTheHardCapTest|aRefreshCannotResurrectARevokedSessionTest|invariantsHold)$$"
 	quint typecheck specs/me.qnt
 	quint test specs/me.qnt --main=me --match "^(absentIsUnauthenticatedTest|invalidIsUnauthenticatedTest|authenticatedGetsOkTest|subIsAlwaysPresentTest|profileClaimOmissionTest|selfOnlyTest|notGatedByUsersGrantTest|rolesReportingTest|profileClaimsTest|pictureClaimTest|invariantsHold)$$"
 	quint run specs/resource_actions.qnt --main=resource_actions --invariant=keysAreBelowCounter --max-steps=100

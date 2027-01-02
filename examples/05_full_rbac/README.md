@@ -153,6 +153,14 @@ Skipping the seed is not fatal but it is unhelpful: the migration creates empty
 tables, so `GET /users` with `admin-key` answers `401` rather than an empty page.
 The seed is idempotent, so running it again is always safe.
 
+One migration in this history is not about the board: `auth_sessions` (and
+`users.password_changed_at`) is the framework's server-side session table
+(issue #237). This example authenticates by API key and does not use it, but
+the example drives Alembic against `Base.metadata`, which folds in `RbacBase` —
+so the schema stays complete and `alembic check` stays clean. See the
+[root README](../../README.md#sessions--minting-revocation-and-the-session-store)
+for the session store itself.
+
 ## Try it
 
 ```bash

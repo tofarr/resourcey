@@ -477,6 +477,88 @@ the whole subsystem in one call and `register_oauth_routes` mounts the
 interactive login / callback / refresh flow (BFF session, PKCE). See
 [`examples/07_oauth`](https://github.com/tofarr/resourcey/tree/main/examples/07_oauth).
 
+### Sessions — minting, revocation, and the session store
+
+A session cookie is authenticated by `CookieAuthenticator` (issue #131), but
+*who mints it* was the OAuth callback's private business: a password login, a
+magic link, or an admin "sign in as" had to re-implement the claim set (issue
+#237). `SessionCookieMinter` is now the one place a session cookie is built, and
+it takes an **optional** server-side store:
+
+```python
+from resourcey.auth.auth_cookie import CookieAuthenticator
+from resourcey.auth.auth_session import (
+    SessionCookieMinter,
+    SqlSessionStore,
+    register_session_routes,
+)
+
+# A maker, or a zero-arg callable returning one (sync or async).
+store = SqlSessionStore(session_factory=manager.get_session_maker)
+minter = SessionCookieMinter(session_store=store)
+
+# Any first-party login: the same claims the OAuth callback produces.
+@app.post("/login")
+async def login(...) -> Response:
+    response = JSONResponse({"status": "ok"})
+    await minter.mint(response, principal, amr=("pwd",), ttl=timedelta(hours=12))
+    return response
+
+builder = AuthorizedDependencyBuilder(
+    authenticator=CookieAuthenticator(session_store=store),
+    policy_resolver=...,
+)
+register_session_routes(app, authenticator=builder.authenticator, session_store=store)
+```
+
+The cookie carries `sub` / `roles` / `exp` and — when a store is configured — a
+`sid` naming its row in `auth_sessions`. The row is the **revocation source of
+truth**; the cookie's `exp` stays the hard cap, so a row can only end a session
+*earlier* than the cookie would:
+
+| route | meaning |
+|---|---|
+| `GET /auth/sessions` | the caller's live sessions, newest first, the current one flagged `current` |
+| `DELETE /auth/sessions/{id}` | revoke one of the caller's sessions (`404` for "not yours" and "not there" alike) |
+| `POST /auth/sessions/revoke-all` | revoke every other session of the caller; the acting one survives |
+
+The routes are caller-scoped by construction — the principal comes from the
+credential, so a client-named user id is not part of the surface, and they are
+mounted after `create_app` like `me`. A session is deliberately **not** one of
+the eight `Action` members: "revoke this row" is a capability of a session, not
+a resource permission.
+
+**Renewal asks the same question.** `/oauth/refresh` mints a new session, so it
+applies the same liveness predicate (`live_session`) the authenticator does: a
+revoked, expired, pre-password-change, or `sid`-less cookie renews into nothing
+(`400`) instead of rotating a dead id into a live one. Otherwise "log out
+everywhere" would hold only until the next renewal.
+
+Two behaviours worth knowing:
+
+* A session also dies when its `created_at` predates the user's
+  `password_changed_at` — one comparison instead of a bulk revoke, and it
+  survives a lost write. Set that column when the password changes. It is on
+  `RbacBase`'s `User`; an app with its **own** `users` table needs the nullable
+  `password_changed_at` column too (and `auth_sessions`' FK points at that
+  table by name).
+* The store is **fail-closed**: with one configured, a cookie with no `sid`
+  (minted before this change, or by a stateless minter) is *invalid*, not merely
+  unrevokable. Upgrading signs everyone in again, which is the safe direction.
+  Without a store the cookie stays stateless — valid until `exp` — exactly as
+  before, so the store is a rung you climb, not a migration you are forced into.
+
+`last_seen_at` is refreshed at most once per `touch_interval` (default 60s).
+That refresh is a **write on the read path** — an authenticated read may update
+`auth_sessions` — and it is best-effort: a failed telemetry write logs and
+continues, so a read-only replica cannot lock every caller out.
+
+`auth_sessions` ships in the framework's `RbacBase`, so one Alembic diff covers
+it alongside `users`. The store probes the principal table once for
+`password_changed_at` and degrades to the two conditions it can evaluate (with a
+warning) if the column is absent, rather than failing every request. Semantics
+are pinned by `specs/session.qnt` and `tests/unit/test_session.py`.
+
 ### Cross-origin write protection
 
 A session cookie is an **ambient** credential: the browser attaches it to any

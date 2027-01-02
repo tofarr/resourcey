@@ -46,6 +46,7 @@ from httpx import ASGITransport, AsyncClient
 from joserfc import jwt
 from joserfc.jwk import RSAKey
 from pydantic import SecretStr, ValidationError
+from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 from starlette.requests import Request
@@ -77,6 +78,8 @@ from resourcey.auth.auth_principal import (
     Principal,
     PrincipalKind,
 )
+from resourcey.auth.auth_rbac import AuthSession, RbacBase, User
+from resourcey.auth.auth_session import SqlSessionStore
 from resourcey.core.manifest import Manifest
 from resourcey.encryption.encryption_config import EncryptionKeysConfig
 from resourcey.encryption.encryption_service import EncryptionService
@@ -845,6 +848,7 @@ def _flow_app(
     identity_linked: bool = True,
     idp_id_token: str | None = None,
     include_id_token: bool = True,
+    session_store: Any = None,
 ) -> tuple[FastAPI, IdpConfig]:
     config = _idp_config()
     client_inner = config_oauth_client_resource(config)
@@ -881,6 +885,7 @@ def _flow_app(
             session_cookie_secure=False, session_cookie_ttl_seconds=999999
         ),
         encryption_service=_encryption(),
+        session_store=session_store,
         http_post=fake_post,
         http_get=fake_get,
     )
@@ -932,6 +937,35 @@ async def test_callback_exchanges_mints_session_and_stores_token(
         assert token is not None
         assert token.refresh_token is not None
         assert token.refresh_token.get_secret_value() == "IDP-REFRESH"
+
+
+async def test_callback_mints_a_stored_session(rsa_key: RSAKey) -> None:
+    """With a store, the callback's cookie names a row — so the session is revocable."""
+    # A dedicated schema: the shared fixture's ``users`` table stands in for a
+    # principal store and would collide with ``RbacBase``'s.
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    async with engine.begin() as conn:
+        for base in (OAuthBase, ExternalIdentityBase, OAuthTokenBase, RbacBase):
+            await conn.run_sync(base.metadata.create_all)
+    try:
+        await _seed_identity(maker)
+        store = SqlSessionStore(session_factory=maker)
+        app, _ = _flow_app(maker, rsa_key, session_store=store)
+        transport = ASGITransport(app=app)
+        async with AsyncClient(
+            transport=transport, base_url="http://test", follow_redirects=False
+        ) as c:
+            login = await c.get("/oauth/login", params={"client": "c1"})
+            state = login.headers["location"].split("state=")[1].split("&")[0]
+            callback = await c.get("/oauth/callback", params={"code": "abc", "state": state})
+            assert callback.status_code == 200, callback.text
+
+        sessions = await store.list_for_user(USER_ID)
+        assert len(sessions) == 1
+        assert sessions[0].amr == ("oauth",)
+    finally:
+        await engine.dispose()
 
 
 async def test_callback_rejects_a_state_mismatch(
@@ -1296,3 +1330,145 @@ async def test_api_key_principal_store_check_is_shared(
             await service.create(plain_resource.get_dto_type()(id=USER_ID))
         assert await principal_is_active(plain_resource, principal) is True
         assert await principal_is_active(plain_resource, Principal.user(DISABLED_ID)) is False
+
+
+# ---------------------------------------------------------------------------
+# Refresh against a session store: renewal is not a way back in
+# ---------------------------------------------------------------------------
+
+
+@pytest_asyncio.fixture
+async def stored_maker() -> AsyncIterator[async_sessionmaker[AsyncSession]]:
+    """A schema with both the OAuth tables and ``RbacBase`` (users + sessions)."""
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    async with engine.begin() as conn:
+        for base in (OAuthBase, ExternalIdentityBase, OAuthTokenBase, RbacBase):
+            await conn.run_sync(base.metadata.create_all)
+    try:
+        yield maker
+    finally:
+        await engine.dispose()
+
+
+async def _stored_login(client: AsyncClient, store: SqlSessionStore) -> tuple[str, Any]:
+    """Sign in through the real flow; return the session cookie and its row."""
+    login = await client.get("/oauth/login", params={"client": "c1"})
+    state = login.headers["location"].split("state=")[1].split("&")[0]
+    callback = await client.get("/oauth/callback", params={"code": "abc", "state": state})
+    assert callback.status_code == 200, callback.text
+    sessions = await store.list_for_user(USER_ID)
+    assert len(sessions) == 1
+    return callback.cookies["session"], sessions[0]
+
+
+async def test_refresh_route_rejects_a_revoked_session(
+    stored_maker: async_sessionmaker[AsyncSession], rsa_key: RSAKey
+) -> None:
+    """Refresh mints a new session, so it must not undo a revocation.
+
+    The store is the revocation source of truth: a revoked cookie that renews
+    into a live session would make "log out everywhere" hold only until the next
+    renewal, and would rotate a dead id into a live one.
+    """
+    await _seed_identity(stored_maker)
+    store = SqlSessionStore(session_factory=stored_maker)
+    app, _ = _flow_app(stored_maker, rsa_key, session_store=store)
+    transport = ASGITransport(app=app)
+    async with AsyncClient(
+        transport=transport, base_url="http://test", follow_redirects=False
+    ) as c:
+        cookie, session = await _stored_login(c, store)
+        assert await store.revoke(session.id) is True
+        assert await store.list_for_user(USER_ID) == []
+
+        response = await c.post(
+            "/oauth/refresh", params={"client": "c1"}, headers={"cookie": f"session={cookie}"}
+        )
+
+    assert response.status_code == 400
+    assert "refresh" in response.text.lower()
+    assert await store.list_for_user(USER_ID) == []
+
+
+async def test_refresh_route_rejects_a_session_older_than_the_password_change(
+    stored_maker: async_sessionmaker[AsyncSession], rsa_key: RSAKey
+) -> None:
+    """The ``password_changed_at`` cutoff applies to renewal too — nobody is left in."""
+    await _seed_identity(stored_maker)
+    store = SqlSessionStore(session_factory=stored_maker)
+    app, _ = _flow_app(stored_maker, rsa_key, session_store=store)
+    transport = ASGITransport(app=app)
+    async with AsyncClient(
+        transport=transport, base_url="http://test", follow_redirects=False
+    ) as c:
+        cookie, session = await _stored_login(c, store)
+        async with stored_maker() as db:
+            # The local account the session belongs to, whose password just changed.
+            db.add(User(id=USER_ID, email="user@example.com", username="user"))
+            await db.execute(
+                update(AuthSession)
+                .where(AuthSession.id == session.id)
+                .values(created_at=datetime.now(UTC) - timedelta(hours=1))
+            )
+            await db.execute(
+                update(User).where(User.id == USER_ID).values(password_changed_at=datetime.now(UTC))
+            )
+            await db.commit()
+
+        response = await c.post(
+            "/oauth/refresh", params={"client": "c1"}, headers={"cookie": f"session={cookie}"}
+        )
+
+    assert response.status_code == 400
+    assert "refresh" in response.text.lower()
+
+
+async def test_refresh_route_rejects_a_cookie_without_a_sid_when_a_store_is_set(
+    stored_maker: async_sessionmaker[AsyncSession], rsa_key: RSAKey
+) -> None:
+    """``CookieAuthenticator`` fail-closes a ``sid``-less cookie; renewal must too.
+
+    Otherwise a cookie that cannot authenticate is *upgraded* to a stored session
+    by the one route that mints one.
+    """
+    await _seed_identity(stored_maker)
+    store = SqlSessionStore(session_factory=stored_maker)
+    app, _ = _flow_app(stored_maker, rsa_key, session_store=store)
+    stateless = _encryption().create_jwe_token(
+        {"sub": str(USER_ID), "exp": int((datetime.now(UTC) + timedelta(hours=1)).timestamp())}
+    )
+    transport = ASGITransport(app=app)
+    async with AsyncClient(
+        transport=transport,
+        base_url="http://test",
+        follow_redirects=False,
+        cookies={"session": stateless},
+    ) as c:
+        response = await c.post("/oauth/refresh", params={"client": "c1"})
+
+    assert response.status_code == 400
+    assert await store.list_for_user(USER_ID) == []
+
+
+async def test_refresh_route_rotates_the_session_it_replaces(
+    stored_maker: async_sessionmaker[AsyncSession], rsa_key: RSAKey
+) -> None:
+    """A renewal leaves exactly one live row: the new one, not the old one too."""
+    await _seed_identity(stored_maker)
+    store = SqlSessionStore(session_factory=stored_maker)
+    app, _ = _flow_app(stored_maker, rsa_key, session_store=store)
+    transport = ASGITransport(app=app)
+    async with AsyncClient(
+        transport=transport, base_url="http://test", follow_redirects=False
+    ) as c:
+        cookie, session = await _stored_login(c, store)
+        response = await c.post(
+            "/oauth/refresh", params={"client": "c1"}, headers={"cookie": f"session={cookie}"}
+        )
+        assert response.status_code == 200, response.text
+
+        live = await store.list_for_user(USER_ID)
+        assert len(live) == 1
+        assert live[0].id != session.id
+        assert await store.get(session.id) is None

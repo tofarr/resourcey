@@ -38,6 +38,7 @@ from resourcey.auth.auth_oauth_token import (
     create_oauth_token_tables,
     oauth_token_resource,
 )
+from resourcey.auth.auth_session import SessionStore
 from resourcey.core.resource import Resource
 from resourcey.encryption.encryption_service import EncryptionService
 
@@ -65,6 +66,8 @@ class OAuthSetup:
             identity resources and the optional principal store.
         session_config: The session-cookie config the flow routes read.
         encryption_service: The service the flow routes mint JWEs with.
+        session_store: The optional server-side session store (issue #237): with
+            it, the callback's cookie names a row, so the session is revocable.
     """
 
     config: IdpConfig
@@ -76,6 +79,7 @@ class OAuthSetup:
     authenticator: OAuthAuthenticator
     session_config: SessionCookieConfig = field(default_factory=SessionCookieConfig.get_instance)
     encryption_service: EncryptionService | None = None
+    session_store: SessionStore | None = None
 
     def resources(self, *, expose_token: bool = False) -> list[Resource[Any, Any]]:
         """The resources to register: the client view, the identity map, and
@@ -123,6 +127,7 @@ class OAuthSetup:
             config=self.config,
             session_config=self.session_config,
             encryption_service=self.encryption_service,
+            session_store=self.session_store,
             **kwargs,
         )
 
@@ -138,6 +143,7 @@ def configure_oauth(
     identity_resource: Resource[Any, Any] | None = None,
     session_config: SessionCookieConfig | None = None,
     encryption_service: EncryptionService | None = None,
+    session_store: SessionStore | None = None,
     http_get: Any = None,
     path: str | None = None,
 ) -> OAuthSetup:
@@ -154,6 +160,8 @@ def configure_oauth(
         identity_resource: An explicit identity map (default: build one).
         session_config: The session-cookie config the flow routes read.
         encryption_service: The JWE service (default: the process-wide one).
+        session_store: Records the sessions the callback mints, so they can be
+            listed and revoked (default: stateless cookies).
         http_get: An injectable async ``(url) -> dict`` JWKS fetcher for the
             authenticator (default: the ``httpx`` client; tests inject a fake).
         path: The REST path for the client resource (default ``oauth-clients``).
@@ -204,4 +212,5 @@ def configure_oauth(
         authenticator=authenticator,
         session_config=session,
         encryption_service=encryption_service,
+        session_store=session_store,
     )
